@@ -159,6 +159,22 @@ void main() {
       findsOneWidget,
     );
 
+    // Parcourir en grand : on retire puis on rechoisit Boubou, sans quitter l'écran.
+    await voir(find.text('Parcourir en grand'));
+    await tester.tap(find.text('Parcourir en grand'));
+    await attendre(tester);
+    expect(find.text('Modèle 1 / 1'), findsOneWidget);
+    expect(find.text('Homme · délai 3 jours'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('retirer-modele')));
+    await attendre(tester);
+    expect(find.text('Fermer'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('choisir-modele')));
+    await attendre(tester);
+    await tester.tap(find.text('Terminé (1)'));
+    await attendre(tester);
+    expect(find.text('Modèle 1 / 1'), findsNothing);
+    await tester.scrollUntilVisible(find.text('Choisi : Boubou'), -100, scrollable: defilement);
+
     await voir(find.text('Tissu'));
     await voir(find.text('12000')); // prix repris du modèle
     await voir(find.textContaining('À partir des mesures du'));

@@ -89,11 +89,13 @@ class Photos {
 
 /// Affiche une photo locale, avec une icône si le fichier manque.
 class PhotoLocale extends StatelessWidget {
-  const PhotoLocale(this.chemin, {super.key, this.taille, this.icone = Icons.image_outlined});
+  const PhotoLocale(this.chemin,
+      {super.key, this.taille, this.icone = Icons.image_outlined, this.fit = BoxFit.cover});
 
   final String? chemin;
   final double? taille;
   final IconData icone;
+  final BoxFit fit;
 
   @override
   Widget build(BuildContext context) {
@@ -108,7 +110,7 @@ class PhotoLocale extends StatelessWidget {
       File(chemin!),
       width: taille,
       height: taille,
-      fit: BoxFit.cover,
+      fit: fit,
       errorBuilder: (_, _, _) => vide,
     );
   }

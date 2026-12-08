@@ -102,6 +102,24 @@ class _CommandeFormScreenState extends ConsumerState<CommandeFormScreen> {
     _prix.text = total == 0 ? '' : '${total * _quantite}';
   }
 
+  void _basculerModele(Modele m, List<Modele> modeles) => setState(() {
+        _modeleIds.contains(m.id) ? _modeleIds.remove(m.id) : _modeleIds.add(m.id!);
+        _majPrix(modeles);
+      });
+
+  /// Catalogue en plein écran, ouvert sur le modèle n° [depart].
+  void _parcourir(List<Modele> modeles, int depart) => Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => _ParcourirModeles(
+            modeles: modeles,
+            depart: depart,
+            choisis: _modeleIds,
+            onBasculer: (m) => _basculerModele(m, modeles),
+          ),
+        ),
+      );
+
   /// Passe du catalogue à la photo (ou l'inverse) : ce qui avait été choisi
   /// de l'autre côté est retiré, après confirmation.
   Future<void> _changerSource(_SourceModele? source, List<Modele> modeles) async {
@@ -352,18 +370,23 @@ class _CommandeFormScreenState extends ConsumerState<CommandeFormScreen> {
               Text(
                 choisis.isEmpty
                     ? 'Touchez un modèle pour le choisir. Faites glisser pour voir les '
-                        '${modeles.length} modèles ; appui long pour agrandir la photo.'
+                        '${modeles.length} modèles ; appui long pour le voir en grand.'
                     : 'Choisi : ${choisis.map((m) => m.nom).join(', ')}',
                 style: theme.textTheme.bodySmall,
               ),
-              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: () => _parcourir(modeles, 0),
+                  icon: const Icon(Icons.fullscreen),
+                  label: const Text('Parcourir en grand'),
+                ),
+              ),
               _CarrouselModeles(
                 modeles: modeles,
                 choisis: _modeleIds,
-                onBasculer: (m) => setState(() {
-                  _modeleIds.contains(m.id) ? _modeleIds.remove(m.id) : _modeleIds.add(m.id!);
-                  _majPrix(modeles);
-                }),
+                onBasculer: (m) => _basculerModele(m, modeles),
+                onVoir: (i) => _parcourir(modeles, i),
               ),
             ],
             // Commande déjà ajoutée au catalogue : ses photos d'origine restent jointes.
@@ -692,13 +715,19 @@ class _CarteTissu extends StatelessWidget {
 }
 
 /// Catalogue en grandes cartes photo, qui défilent de gauche à droite.
-/// Toucher : choisir ou retirer ; appui long : voir la photo en grand.
+/// Toucher : choisir ou retirer ; appui long : parcourir en grand.
 class _CarrouselModeles extends StatelessWidget {
-  const _CarrouselModeles({required this.modeles, required this.choisis, required this.onBasculer});
+  const _CarrouselModeles({
+    required this.modeles,
+    required this.choisis,
+    required this.onBasculer,
+    required this.onVoir,
+  });
 
   final List<Modele> modeles;
   final Set<int> choisis;
   final ValueChanged<Modele> onBasculer;
+  final ValueChanged<int> onVoir;
 
   static const _largeur = 170.0;
 
@@ -731,8 +760,7 @@ class _CarrouselModeles extends StatelessWidget {
               ),
               child: InkWell(
                 onTap: () => onBasculer(m),
-                onLongPress:
-                    m.photoPrincipale == null ? null : () => voirPhoto(context, m.photoPrincipale!),
+                onLongPress: () => onVoir(i),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -778,6 +806,207 @@ class _CarrouselModeles extends StatelessWidget {
             ),
           );
         },
+      ),
+    );
+  }
+}
+
+/// Le catalogue en plein écran : on glisse d'un modèle à l'autre, on voit
+/// toutes ses photos, et on le choisit (ou le retire) sans quitter l'écran.
+class _ParcourirModeles extends StatefulWidget {
+  const _ParcourirModeles({
+    required this.modeles,
+    required this.depart,
+    required this.choisis,
+    required this.onBasculer,
+  });
+
+  final List<Modele> modeles;
+  final int depart;
+
+  /// Ensemble du formulaire : il est modifié par [onBasculer], on le relit.
+  final Set<int> choisis;
+  final ValueChanged<Modele> onBasculer;
+
+  @override
+  State<_ParcourirModeles> createState() => _ParcourirModelesState();
+}
+
+class _ParcourirModelesState extends State<_ParcourirModeles> {
+  late final _pages = PageController(initialPage: widget.depart);
+  late int _index = widget.depart;
+
+  /// Photo affichée pour chaque modèle (n° de la photo).
+  final _photoAffichee = <int, int>{};
+
+  @override
+  void dispose() {
+    _pages.dispose();
+    super.dispose();
+  }
+
+  void _aller(int delta) => _pages.animateToPage(_index + delta,
+      duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final m = widget.modeles[_index];
+    final choisi = widget.choisis.contains(m.id);
+    final nbChoisis = widget.choisis.length;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text('Modèle ${_index + 1} / ${widget.modeles.length}'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            style: TextButton.styleFrom(foregroundColor: scheme.onPrimary),
+            child: Text(nbChoisis == 0 ? 'Fermer' : 'Terminé ($nbChoisis)'),
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          Expanded(
+            child: Stack(
+              children: [
+                PageView.builder(
+                  controller: _pages,
+                  itemCount: widget.modeles.length,
+                  onPageChanged: (i) => setState(() => _index = i),
+                  itemBuilder: (context, i) => _pageModele(widget.modeles[i], scheme),
+                ),
+                // Flèches pour qui ne pense pas à glisser.
+                if (_index > 0)
+                  Positioned(
+                    left: 4,
+                    top: 0,
+                    bottom: 0,
+                    child: Center(
+                      child: IconButton.filledTonal(
+                        tooltip: 'Modèle précédent',
+                        icon: const Icon(Icons.chevron_left, size: 32),
+                        onPressed: () => _aller(-1),
+                      ),
+                    ),
+                  ),
+                if (_index < widget.modeles.length - 1)
+                  Positioned(
+                    right: 4,
+                    top: 0,
+                    bottom: 0,
+                    child: Center(
+                      child: IconButton.filledTonal(
+                        tooltip: 'Modèle suivant',
+                        icon: const Icon(Icons.chevron_right, size: 32),
+                        onPressed: () => _aller(1),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(m.nom, style: theme.textTheme.titleLarge),
+                  Text(
+                    [
+                      m.categorie,
+                      if (m.delaiJours != null) 'délai ${m.delaiJours} jours',
+                      if (m.photos.length > 1) '${m.photos.length} photos',
+                    ].join(' · '),
+                    style: theme.textTheme.bodyMedium,
+                  ),
+                  const SizedBox(height: 12),
+                  choisi
+                      ? OutlinedButton.icon(
+                          key: const ValueKey('retirer-modele'),
+                          onPressed: () => setState(() => widget.onBasculer(m)),
+                          icon: const Icon(Icons.close),
+                          label: const Text('Retirer ce modèle'),
+                          style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+                        )
+                      : FilledButton.icon(
+                          key: const ValueKey('choisir-modele'),
+                          onPressed: () => setState(() => widget.onBasculer(m)),
+                          icon: const Icon(Icons.check),
+                          label: const Text('Choisir ce modèle'),
+                          style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+                        ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Une page : la grande photo, et les miniatures s'il y en a plusieurs.
+  Widget _pageModele(Modele m, ColorScheme scheme) {
+    final n = (_photoAffichee[m.id] ?? 0).clamp(0, m.photos.isEmpty ? 0 : m.photos.length - 1);
+    final photo = m.photos.isEmpty ? null : m.photos[n];
+    final choisi = widget.choisis.contains(m.id);
+    return Container(
+      color: Colors.black,
+      child: Column(
+        children: [
+          Expanded(
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                GestureDetector(
+                  // Toucher la photo : la voir en très grand, avec zoom.
+                  onTap: photo == null ? null : () => voirPhoto(context, photo),
+                  child: PhotoLocale(photo, icone: Icons.checkroom, fit: BoxFit.contain),
+                ),
+                if (choisi)
+                  Positioned(
+                    top: 12,
+                    right: 12,
+                    child: CircleAvatar(
+                      radius: 20,
+                      backgroundColor: scheme.primary,
+                      child: Icon(Icons.check, size: 26, color: scheme.onPrimary),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          if (m.photos.length > 1)
+            SizedBox(
+              height: 72,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.all(8),
+                itemCount: m.photos.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                itemBuilder: (context, j) => GestureDetector(
+                  onTap: () => setState(() => _photoAffichee[m.id!] = j),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      border: Border.all(
+                        color: j == n ? scheme.primary : Colors.white24,
+                        width: j == n ? 3 : 1,
+                      ),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(4),
+                      child: PhotoLocale(m.photos[j], taille: 52),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
