@@ -139,8 +139,11 @@ void main() {
     await tester.tap(find.text('Du catalogue')); // aucune photo : pas de confirmation
     await attendre(tester);
     expect(find.text('Photo du modèle'), findsNothing);
-    await voir(find.textContaining('Boubou'));
-    await tester.tap(find.textContaining('Boubou'));
+    // Catalogue en grandes cartes : nom, catégorie et délai.
+    await voir(find.text('Boubou'));
+    expect(find.text('Homme · 3 j'), findsOneWidget);
+    expect(find.textContaining('Faites glisser'), findsOneWidget);
+    await tester.tap(find.text('Boubou'));
     await attendre(tester);
 
     // Repasser en photo retirerait Boubou : on demande, et « Annuler » le garde.
@@ -150,7 +153,11 @@ void main() {
     expect(find.text('Retirer les modèles du catalogue ?'), findsOneWidget);
     await tester.tap(find.text('Annuler'));
     await attendre(tester);
-    expect(tester.widget<FilterChip>(find.widgetWithText(FilterChip, 'Boubou · 3 j')).selected, isTrue);
+    expect(find.text('Choisi : Boubou'), findsOneWidget);
+    expect(
+      find.descendant(of: find.byKey(const ValueKey('modele-1')), matching: find.byIcon(Icons.check)),
+      findsOneWidget,
+    );
 
     await voir(find.text('Tissu'));
     await voir(find.text('12000')); // prix repris du modèle

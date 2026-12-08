@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "com.example.tail_pro"
+    namespace = "com.issouft.tailpro"
     //compileSdk = flutter.compileSdkVersion
     compileSdk = 37   // au lieu de flutter.compileSdkVersion
     ndkVersion = "30.0.16248370"
@@ -18,8 +18,8 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "com.example.tail_pro"
+        // Identifiant définitif (2026-12-08) : ne plus le changer, Firebase y est lié.
+        applicationId = "com.issouft.tailpro"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = 26 // Android 8.0 minimum (cahier des charges §5)

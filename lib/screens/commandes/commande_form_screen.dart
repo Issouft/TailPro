@@ -348,27 +348,24 @@ class _CommandeFormScreenState extends ConsumerState<CommandeFormScreen> {
             else if (modeles.isEmpty)
               const Text('Le catalogue est vide : choisissez « En photo », ou ajoutez des '
                   'modèles dans l\'onglet Modèles.')
-            else
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final m in modeles)
-                    FilterChip(
-                      avatar: ClipOval(
-                          child: PhotoLocale(m.photoPrincipale, taille: 24, icone: Icons.checkroom)),
-                      label: Text([
-                        m.nom,
-                        if (m.delaiJours != null) '${m.delaiJours} j',
-                      ].join(' · ')),
-                      selected: _modeleIds.contains(m.id),
-                      onSelected: (oui) => setState(() {
-                        oui ? _modeleIds.add(m.id!) : _modeleIds.remove(m.id);
-                        _majPrix(modeles);
-                      }),
-                    ),
-                ],
+            else ...[
+              Text(
+                choisis.isEmpty
+                    ? 'Touchez un modèle pour le choisir. Faites glisser pour voir les '
+                        '${modeles.length} modèles ; appui long pour agrandir la photo.'
+                    : 'Choisi : ${choisis.map((m) => m.nom).join(', ')}',
+                style: theme.textTheme.bodySmall,
               ),
+              const SizedBox(height: 8),
+              _CarrouselModeles(
+                modeles: modeles,
+                choisis: _modeleIds,
+                onBasculer: (m) => setState(() {
+                  _modeleIds.contains(m.id) ? _modeleIds.remove(m.id) : _modeleIds.add(m.id!);
+                  _majPrix(modeles);
+                }),
+              ),
+            ],
             // Commande déjà ajoutée au catalogue : ses photos d'origine restent jointes.
             if (_photosModele.isNotEmpty) ...[
               const SizedBox(height: 12),
@@ -689,6 +686,98 @@ class _CarteTissu extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// Catalogue en grandes cartes photo, qui défilent de gauche à droite.
+/// Toucher : choisir ou retirer ; appui long : voir la photo en grand.
+class _CarrouselModeles extends StatelessWidget {
+  const _CarrouselModeles({required this.modeles, required this.choisis, required this.onBasculer});
+
+  final List<Modele> modeles;
+  final Set<int> choisis;
+  final ValueChanged<Modele> onBasculer;
+
+  static const _largeur = 170.0;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return SizedBox(
+      height: _largeur + 66,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: modeles.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 12),
+        itemBuilder: (context, i) {
+          final m = modeles[i];
+          final choisi = choisis.contains(m.id);
+          return SizedBox(
+            width: _largeur,
+            child: Card(
+              key: ValueKey('modele-${m.id}'),
+              margin: EdgeInsets.zero,
+              clipBehavior: Clip.antiAlias,
+              color: choisi ? scheme.primaryContainer : null,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: BorderSide(
+                  color: choisi ? scheme.primary : scheme.outlineVariant,
+                  width: choisi ? 3 : 1,
+                ),
+              ),
+              child: InkWell(
+                onTap: () => onBasculer(m),
+                onLongPress:
+                    m.photoPrincipale == null ? null : () => voirPhoto(context, m.photoPrincipale!),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          PhotoLocale(m.photoPrincipale, icone: Icons.checkroom),
+                          if (choisi)
+                            Positioned(
+                              top: 6,
+                              right: 6,
+                              child: CircleAvatar(
+                                radius: 15,
+                                backgroundColor: scheme.primary,
+                                child: Icon(Icons.check, size: 20, color: scheme.onPrimary),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(m.nom,
+                              style: theme.textTheme.titleSmall,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis),
+                          Text(
+                            [m.categorie, if (m.delaiJours != null) '${m.delaiJours} j'].join(' · '),
+                            style: theme.textTheme.bodySmall,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
       ),
     );
   }

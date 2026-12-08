@@ -68,7 +68,7 @@ en FCFA.
 |---|---|
 | Framework | Flutter (Dart ≥ 3.13) |
 | État | Riverpod 3, sans génération de code |
-| Base de données | sqflite (SQLite), schéma en version 7 |
+| Base de données | sqflite (SQLite), schéma en version 8 |
 | Notifications | flutter_local_notifications et timezone (alarmes non exactes) |
 | Sauvegarde | archive, share_plus, file_picker |
 | Codes PIN | crypto (SHA-256) |
@@ -102,6 +102,7 @@ Il ne faut jamais supprimer ni recréer une table existante.
 | v5 | l'étape « Enregistrée » est fusionnée avec « En couture » |
 | v6 | réglages des notifications |
 | v7 | code de secours des administrateurs, délai avant verrouillage |
+| v8 | préparation de la synchronisation : `uid`, `maj`, `envoye` et table `suppressions`, tenus à jour par des déclencheurs SQLite |
 
 ## Développement
 
@@ -131,5 +132,6 @@ d'utilisation en arrière-plan, et vérifier que Tail Pro n'est pas « en veille
 
 - **Partage entre téléphones** : chaque employé utiliserait son propre téléphone avec
   les mêmes données. Il faudra une synchronisation en ligne (Firebase ou Supabase).
-- **Avant toute diffusion** : identifiant définitif de l'appli (aujourd'hui
-  `com.example.tail_pro`), clé de signature et description dans `pubspec.yaml`.
+- **Avant toute diffusion** : clé de signature et description dans `pubspec.yaml`.
+  L'identifiant de l'appli est définitif depuis le 08/12/2026 : `com.issouft.tailpro`
+  (ne plus le changer, Firebase y est lié).

@@ -18,7 +18,33 @@ class AppDatabase {
   /// v6 : réglages des notifications dans `parametres`.
   /// v7 : code PIN — code de secours des administrateurs (`utilisateurs.secours`)
   ///      et délai avant verrouillage (`parametres.verrou_minutes`).
-  static const int version = 7;
+  /// v8 : préparation de la synchronisation en ligne — identifiant unique (`uid`),
+  ///      date de modification (`maj`), indicateur `envoye` et table `suppressions`.
+  static const int version = 8;
+
+  /// Tables partagées entre les téléphones de l'atelier. Les tables de liaison
+  /// (`valeurs_mesure`, `commande_modeles`) voyagent avec leur fiche parente.
+  static const tablesSynchronisees = [
+    'clients',
+    'champs_mesure',
+    'prises_mesure',
+    'modeles',
+    'commandes',
+    'rendez_vous',
+    'periodes_forte_demande',
+  ];
+
+  /// Tables de liaison : une modification marque la fiche parente comme à envoyer.
+  static const _liaisons = {
+    'valeurs_mesure': ('prises_mesure', 'prise_id'),
+    'commande_modeles': ('commandes', 'commande_id'),
+  };
+
+  /// Nombre de champs de mesure créés à l'installation (3 gabarits).
+  static int get nombreChampsParDefaut => 3 * champsParDefaut.length;
+
+  /// Heure actuelle en millisecondes (UTC), calculée par SQLite.
+  static const _maintenant = "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)";
 
   /// Ouvre la base. [factory] et [path] servent aux tests (base en mémoire).
   static Future<AppDatabase> open({DatabaseFactory? factory, String? path}) async {
@@ -32,6 +58,7 @@ class AppDatabase {
         onCreate: (db, _) async {
           await _createSchema(db);
           await _seed(db);
+          await _preparerSynchro(db);
         },
         onUpgrade: (db, ancienne, _) async {
           if (ancienne < 2) {
@@ -69,6 +96,9 @@ class AppDatabase {
             if (admins.isEmpty) {
               await db.insert('utilisateurs', {'nom': 'Administrateur', 'role': 'admin'});
             }
+          }
+          if (ancienne < 8) {
+            await _preparerSynchro(db);
           }
         },
       ),
@@ -108,6 +138,80 @@ class AppDatabase {
         whereArgs: [nom],
       ))
           .isNotEmpty;
+
+  /// v8 : suivi des modifications pour la synchronisation, entièrement fait par
+  /// SQLite (déclencheurs) : les repositories et les écrans n'ont rien à changer.
+  ///
+  /// - `uid` : identifiant commun à tous les téléphones (l'`id` reste local) ;
+  /// - `maj` : date de dernière modification, en millisecondes ;
+  /// - `envoye` : 0 tant que la modification n'est pas partie en ligne ;
+  /// - `suppressions` : trace des fiches supprimées, à transmettre aux autres.
+  ///
+  /// La synchronisation écrira les fiches reçues avec leur propre `maj` et
+  /// `envoye = 1` : les déclencheurs ne les marqueront donc pas à renvoyer.
+  static Future<void> _preparerSynchro(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS suppressions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        table_nom TEXT NOT NULL,
+        uid TEXT NOT NULL,
+        le INTEGER NOT NULL,
+        envoye INTEGER NOT NULL DEFAULT 0
+      )''');
+
+    // Une vraie base a toutes ces tables ; on ignore celles qui manqueraient.
+    final tables = [
+      for (final t in tablesSynchronisees)
+        if (await _tableExiste(db, t)) t,
+    ];
+
+    for (final t in tables) {
+      await db.execute('ALTER TABLE $t ADD COLUMN uid TEXT');
+      await db.execute('ALTER TABLE $t ADD COLUMN maj INTEGER NOT NULL DEFAULT 0');
+      await db.execute('ALTER TABLE $t ADD COLUMN envoye INTEGER NOT NULL DEFAULT 0');
+      await db.execute(
+          'UPDATE $t SET uid = lower(hex(randomblob(16))), maj = $_maintenant WHERE uid IS NULL');
+    }
+
+    // Les champs de mesure installés d'office sont les mêmes sur tous les
+    // téléphones : même uid partout, pour ne pas les retrouver en double.
+    if (tables.contains('champs_mesure')) {
+      await db.execute("UPDATE champs_mesure SET uid = 'champ-defaut-' || id WHERE id <= ?",
+          [nombreChampsParDefaut]);
+    }
+
+    for (final t in tables) {
+      await db.execute('CREATE UNIQUE INDEX idx_${t}_uid ON $t(uid)');
+      await db.execute('''
+        CREATE TRIGGER sync_${t}_ajout AFTER INSERT ON $t WHEN NEW.uid IS NULL
+        BEGIN
+          UPDATE $t SET uid = lower(hex(randomblob(16))), maj = $_maintenant, envoye = 0
+          WHERE rowid = NEW.rowid;
+        END''');
+      await db.execute('''
+        CREATE TRIGGER sync_${t}_modif AFTER UPDATE ON $t
+        WHEN NEW.maj IS OLD.maj AND NEW.envoye IS OLD.envoye
+        BEGIN
+          UPDATE $t SET maj = $_maintenant, envoye = 0 WHERE rowid = NEW.rowid;
+        END''');
+      await db.execute('''
+        CREATE TRIGGER sync_${t}_suppr AFTER DELETE ON $t WHEN OLD.uid IS NOT NULL
+        BEGIN
+          INSERT INTO suppressions (table_nom, uid, le) VALUES ('$t', OLD.uid, $_maintenant);
+        END''');
+    }
+
+    for (final MapEntry(key: lien, value: (parent, cle)) in _liaisons.entries) {
+      if (!tables.contains(parent) || !await _tableExiste(db, lien)) continue;
+      for (final (evenement, ligne) in [('INSERT', 'NEW'), ('UPDATE', 'NEW'), ('DELETE', 'OLD')]) {
+        await db.execute('''
+          CREATE TRIGGER sync_${lien}_${evenement.toLowerCase()} AFTER $evenement ON $lien
+          BEGIN
+            UPDATE $parent SET maj = $_maintenant, envoye = 0 WHERE id = $ligne.$cle;
+          END''');
+      }
+    }
+  }
 
   /// v4 : le tissu unique de chaque commande devient le premier de sa liste.
   static Future<void> _reprendreTissus(Database db) async {

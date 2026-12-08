@@ -230,7 +230,7 @@ void main() {
     expect(liste.single.clientNom, 'Awa OUEDRAOGO');
   });
 
-  test('migration v1 → v7 : colonnes ajoutées, données conservées', () async {
+  test('migration v1 → v8 : colonnes ajoutées, données conservées', () async {
     final chemin = '${await databaseFactoryFfi.getDatabasesPath()}/migration_test.db';
     await databaseFactoryFfi.deleteDatabase(chemin);
     // Base v1 minimale (tables touchées par la migration).
@@ -271,6 +271,12 @@ void main() {
     expect(p['verrou_minutes'], 5);
     final u = (await v2.db.query('utilisateurs')).single;
     expect([u['role'], u['pin'], u['secours']], ['admin', null, null]);
+    // v8 : chaque fiche existante reçoit son identifiant commun et part « à envoyer ».
+    final suivis = await v2.db.query('commandes', columns: ['uid', 'maj', 'envoye']);
+    expect(suivis.map((r) => r['uid']).toSet(), hasLength(2));
+    expect(suivis.every((r) => r['uid'] != null && (r['maj'] as int) > 0 && r['envoye'] == 0),
+        isTrue);
+    expect(await v2.db.query('suppressions'), isEmpty);
     await v2.close();
     await databaseFactoryFfi.deleteDatabase(chemin);
   });
