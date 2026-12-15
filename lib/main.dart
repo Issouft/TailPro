@@ -8,12 +8,26 @@ import 'core/theme/app_theme.dart';
 import 'core/theme/background_pattern.dart';
 import 'providers.dart';
 import 'screens/securite/porte_entree.dart';
+import 'services/firebase_backend.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await initializeDateFormatting('fr');
+  final firebaseActif = await demarrerFirebase();
   final database = await AppDatabase.open();
-  runApp(TailProRacine(database: database));
+  runApp(
+    TailProRacine(
+      database: database,
+      surcharges: [
+        if (firebaseActif) ...[
+          cloudAuthActiveProvider.overrideWithValue(true),
+          authServiceProvider.overrideWithValue(FirebaseAuthService()),
+          atelierServiceProvider.overrideWithValue(FirebaseAtelierService()),
+          syncBackendProvider.overrideWithValue(FirestoreSyncBackend()),
+        ],
+      ],
+    ),
+  );
 }
 
 /// Tient la base ouverte. Après une restauration, la nouvelle base remplace

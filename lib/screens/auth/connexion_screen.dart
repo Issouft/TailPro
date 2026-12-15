@@ -32,6 +32,39 @@ class _ConnexionScreenState extends ConsumerState<ConnexionScreen> {
     super.dispose();
   }
 
+  Future<void> _restaurerAtelierSiExistant(CompteCloud compte) async {
+    try {
+      final atelierService = ref.read(atelierServiceProvider);
+      final atelierId = await atelierService
+          .atelierDeUtilisateur(compte.uid)
+          .timeout(const Duration(seconds: 5));
+      if (atelierId == null || atelierId.isEmpty) return;
+      final membre = await atelierService
+          .ecouterMonMembre(atelierId: atelierId, userUid: compte.uid)
+          .first
+          .timeout(const Duration(seconds: 5));
+      if (membre == null || !membre.actif) return;
+      final atelier = await atelierService
+          .lireAtelier(atelierId)
+          .timeout(const Duration(seconds: 5));
+      await ref.read(etatSynchroRepositoryProvider).enregistrerMembre(
+            membre,
+            atelierNom: atelier?.nom ?? '',
+          );
+      if (atelier != null && atelier.nom.isNotEmpty) {
+        final paramsRepo = ref.read(parametresRepositoryProvider);
+        final params = await paramsRepo.lire();
+        await paramsRepo.enregistrer(params.copyWith(nomAtelier: atelier.nom));
+      }
+      await ref
+          .read(syncControllerProvider.notifier)
+          .synchroniser()
+          .timeout(const Duration(seconds: 8));
+    } catch (_) {
+      // Hors-ligne ou atelier introuvable : l'utilisateur pourra configurer son atelier ensuite.
+    }
+  }
+
   Future<void> _soumettre() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
     setState(() {
@@ -47,12 +80,14 @@ class _ConnexionScreenState extends ConsumerState<ConnexionScreen> {
           motDePasse: _motDePasse.text,
         );
       } else {
-        await auth.connecterEmail(
+        final compte = await auth.connecterEmail(
           email: _email.text.trim(),
           motDePasse: _motDePasse.text,
         );
+        await _restaurerAtelierSiExistant(compte);
       }
       ref.invalidate(etatSynchroLocalProvider);
+      ref.invalidate(parametresProvider);
     } on AuthException catch (e) {
       if (mounted) setState(() => _erreur = e.message);
     } catch (e) {
@@ -68,8 +103,10 @@ class _ConnexionScreenState extends ConsumerState<ConnexionScreen> {
       _erreur = null;
     });
     try {
-      await ref.read(authServiceProvider).connecterGoogle();
+      final compte = await ref.read(authServiceProvider).connecterGoogle();
+      await _restaurerAtelierSiExistant(compte);
       ref.invalidate(etatSynchroLocalProvider);
+      ref.invalidate(parametresProvider);
     } on AuthException catch (e) {
       if (mounted) setState(() => _erreur = e.message);
     } catch (e) {
