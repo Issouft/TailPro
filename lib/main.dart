@@ -6,10 +6,12 @@ import 'package:intl/date_symbol_data_local.dart';
 import 'core/database.dart';
 import 'providers.dart';
 import 'screens/securite/porte_entree.dart';
+import 'services/atelier_firebase.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await initializeDateFormatting('fr');
+  await demarrerFirebase();
   final database = await AppDatabase.open();
   runApp(TailProRacine(database: database));
 }

@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/format.dart';
 import '../../models/parametres.dart';
 import '../../providers.dart';
+import '../atelier/atelier_screen.dart';
 import '../securite/utilisateurs_screen.dart';
 import 'champs_mesure_screen.dart';
 import 'sauvegarde_screen.dart';
@@ -356,6 +357,20 @@ class _FormulaireState extends ConsumerState<_Formulaire> {
             onTap: () => Navigator.push(
               context,
               MaterialPageRoute(builder: (_) => const UtilisateursScreen()),
+            ),
+          ),
+        ),
+
+        titre('En ligne'),
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.cloud_outlined),
+            title: const Text('Atelier en ligne'),
+            subtitle: const Text('Relier les téléphones de l\'atelier'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const AtelierScreen()),
             ),
           ),
         ),

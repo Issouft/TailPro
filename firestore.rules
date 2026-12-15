@@ -1,0 +1,119 @@
+rules_version = '2';
+
+// Règles de sécurité de Tail Pro (synchro, étape 2 : comptes de l'atelier).
+// À coller dans la console Firebase : Firestore Database › Règles › Publier.
+// Tout ce qui n'est pas permis ici est refusé.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function connecte() {
+      return request.auth != null;
+    }
+
+    // Le patron se connecte avec son e-mail ; les employés, sans (compte anonyme).
+    function parEmail() {
+      return request.auth.token.firebase.sign_in_provider == 'password';
+    }
+
+    function cheminMembre(uid) {
+      return /databases/$(database)/documents/membres/$(uid);
+    }
+
+    function estMembre(atelierId) {
+      return connecte()
+        && exists(cheminMembre(request.auth.uid))
+        && get(cheminMembre(request.auth.uid)).data.atelierId == atelierId;
+    }
+
+    function estPatron(atelierId) {
+      return estMembre(atelierId)
+        && get(cheminMembre(request.auth.uid)).data.role == 'admin';
+    }
+
+    function nomValide(nom) {
+      return nom is string && nom.size() > 0 && nom.size() <= 60;
+    }
+
+    // ------------------------------------------------------------ Ateliers
+    match /ateliers/{atelierId} {
+      allow read: if estMembre(atelierId);
+
+      // Créé par le patron, en même temps que sa fiche de membre.
+      allow create: if connecte() && parEmail()
+        && request.resource.data.keys().hasOnly(['nom', 'proprietaire', 'creeLe'])
+        && request.resource.data.proprietaire == request.auth.uid
+        && request.resource.data.nom is string
+        && request.resource.data.nom.size() > 0
+        && request.resource.data.nom.size() <= 100
+        && getAfter(cheminMembre(request.auth.uid)).data.atelierId == atelierId;
+
+      allow update: if estPatron(atelierId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nom']);
+
+      allow delete: if false;
+    }
+
+    // ------------------------------------------------------------ Membres
+    // Un document par téléphone (compte Firebase) : membres/{uid}.
+    match /membres/{uid} {
+      allow read: if connecte()
+        && (request.auth.uid == uid || estMembre(resource.data.atelierId));
+
+      allow create: if connecte() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['atelierId', 'role', 'nom', 'rejointLe', 'invitation'])
+        && nomValide(request.resource.data.nom)
+        && (fondateur() || invite());
+
+      // Seul son propre nom peut changer.
+      allow update: if connecte() && request.auth.uid == uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nom'])
+        && nomValide(request.resource.data.nom);
+
+      // Un employé peut partir ; le patron peut retirer un employé.
+      allow delete: if connecte() && resource.data.role == 'employe'
+        && (request.auth.uid == uid || estPatron(resource.data.atelierId));
+
+      // Le patron, au moment où il crée son atelier.
+      function fondateur() {
+        let atelier = /databases/$(database)/documents/ateliers/$(request.resource.data.atelierId);
+        return parEmail()
+          && request.resource.data.role == 'admin'
+          && !exists(atelier)
+          && getAfter(atelier).data.proprietaire == request.auth.uid;
+      }
+
+      // Un employé, avec un code valable, qui est supprimé dans la même opération.
+      function invite() {
+        let code = request.resource.data.invitation;
+        let chemin = /databases/$(database)/documents/invitations/$(code);
+        let inv = get(chemin).data;
+        return inv.atelierId == request.resource.data.atelierId
+          && inv.role == request.resource.data.role
+          && inv.expire > request.time
+          && !existsAfter(chemin);
+      }
+    }
+
+    // ------------------------------------------------------------ Invitations
+    // invitations/{code} : le code est le secret (6 caractères, 48 h, une fois).
+    match /invitations/{code} {
+      // Lire un code précis, oui ; parcourir la liste, seulement le patron.
+      allow get: if connecte();
+      allow list: if estPatron(resource.data.atelierId);
+
+      allow create: if estPatron(request.resource.data.atelierId)
+        && request.resource.data.keys().hasOnly(['atelierId', 'nomAtelier', 'role', 'creePar', 'expire'])
+        && request.resource.data.role == 'employe'
+        && request.resource.data.creePar == request.auth.uid
+        && request.resource.data.expire is timestamp
+        && request.resource.data.expire < request.time + duration.value(3, 'd');
+
+      allow update: if false;
+
+      // Le patron annule ; l'employé l'utilise (en devenant membre avec ce code).
+      allow delete: if connecte()
+        && (estPatron(resource.data.atelierId)
+          || getAfter(cheminMembre(request.auth.uid)).data.invitation == code);
+    }
+  }
+}

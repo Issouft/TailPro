@@ -19,6 +19,8 @@ import 'repositories/modele_repository.dart';
 import 'repositories/parametres_repository.dart';
 import 'repositories/rdv_repository.dart';
 import 'repositories/utilisateur_repository.dart';
+import 'services/atelier_en_ligne.dart';
+import 'services/atelier_firebase.dart';
 import 'services/date_livraison.dart';
 import 'services/notifications.dart';
 import 'services/sauvegarde.dart';
@@ -82,8 +84,32 @@ class Session extends Notifier<Utilisateur?> {
 final sessionProvider = NotifierProvider<Session, Utilisateur?>(Session.new);
 
 /// Droits d'administrateur : supprimer, paramètres, sauvegarde, argent.
-/// Sans personne connectée, rien n'est permis.
-final estAdminProvider = Provider<bool>((ref) => ref.watch(sessionProvider)?.estAdmin ?? false);
+/// Sans personne connectée, rien n'est permis. Sur le téléphone d'un employé
+/// entré dans l'atelier en ligne, personne n'est administrateur.
+final estAdminProvider = Provider<bool>((ref) =>
+    (ref.watch(sessionProvider)?.estAdmin ?? false) && !ref.watch(telephoneEmployeProvider));
+
+// ---------------------------------------------------------------- Atelier en ligne
+
+/// Surchargé dans les tests par un faux service.
+final serviceAtelierProvider = Provider<ServiceAtelier>(
+  (ref) => firebasePret ? AtelierFirebase() : const AtelierIndisponible(),
+);
+
+/// Ce téléphone est celui d'un employé de l'atelier en ligne (réponse immédiate).
+final telephoneEmployeProvider =
+    Provider<bool>((ref) => ref.watch(serviceAtelierProvider).telephoneEmploye);
+
+/// Atelier en ligne de ce téléphone (null : aucun).
+final atelierProvider = FutureProvider<EtatAtelier?>(
+  (ref) => ref.watch(serviceAtelierProvider).etatActuel(),
+);
+
+/// À appeler après avoir créé, rejoint ou quitté un atelier.
+void rafraichirAtelier(WidgetRef ref) {
+  ref.invalidate(atelierProvider);
+  ref.invalidate(telephoneEmployeProvider);
+}
 
 /// À appeler après toute modification des utilisateurs.
 Future<void> rafraichirUtilisateurs(WidgetRef ref) async {

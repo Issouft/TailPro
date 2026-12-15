@@ -5,6 +5,7 @@ import '../core/format.dart';
 import '../models/commande.dart';
 import '../models/utilisateur.dart';
 import '../providers.dart';
+import 'atelier/atelier_screen.dart';
 import 'securite/porte_entree.dart';
 import 'commandes/commande_list_screen.dart';
 import 'commandes/commande_tile.dart';
@@ -61,7 +62,17 @@ class AccueilScreen extends ConsumerWidget {
                 ),
               ],
             ),
-          if (ref.watch(estAdminProvider))
+          // Téléphone d'employé : pas de paramètres, mais l'atelier reste visible.
+          if (ref.watch(telephoneEmployeProvider))
+            IconButton(
+              tooltip: 'Atelier en ligne',
+              icon: const Icon(Icons.cloud_outlined),
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const AtelierScreen()),
+              ),
+            )
+          else if (ref.watch(estAdminProvider))
             IconButton(
               tooltip: 'Paramètres',
               icon: const Icon(Icons.settings_outlined),
