@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/icons/app_icons.dart';
 import '../../models/client.dart';
 import '../../providers.dart';
 import '../../repositories/commande_repository.dart';
@@ -8,6 +9,7 @@ import '../clients/choix_client_screen.dart';
 import 'commande_detail_screen.dart';
 import 'commande_form_screen.dart';
 import 'commande_tile.dart';
+import 'scanner_qr_screen.dart';
 
 /// Démarre une commande : choix du client, formulaire, puis fiche de la commande.
 Future<void> nouvelleCommande(BuildContext context, {Client? client}) async {
@@ -42,7 +44,19 @@ class _CommandeListScreenState extends ConsumerState<CommandeListScreen> {
   Widget build(BuildContext context) {
     final commandes = ref.watch(commandesProvider(_filtre));
     return Scaffold(
-      appBar: AppBar(title: const Text('Commandes')),
+      appBar: AppBar(
+        title: const Text('Commandes'),
+        actions: [
+          IconButton(
+            tooltip: 'Scanner un ticket QR',
+            icon: const Icon(Icons.qr_code_scanner),
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const ScannerQrScreen()),
+            ),
+          ),
+        ],
+      ),
       body: Column(
         children: [
           SingleChildScrollView(
@@ -85,11 +99,11 @@ class _CommandeListScreenState extends ConsumerState<CommandeListScreen> {
           ),
         ],
       ),
-      floatingActionButton: FloatingActionButton.large(
+      floatingActionButton: FloatingActionButton(
         heroTag: 'fab_commandes',
         onPressed: () => nouvelleCommande(context),
         tooltip: 'Nouvelle commande',
-        child: const Icon(Icons.add),
+        child: const Icon(AppIcons.addSimple),
       ),
     );
   }

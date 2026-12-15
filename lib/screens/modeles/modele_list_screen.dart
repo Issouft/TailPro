@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/format.dart';
+import '../../core/icons/app_icons.dart';
 import '../../models/modele.dart';
 import '../../providers.dart';
 import '../../services/photos.dart';
@@ -33,7 +34,7 @@ class _ModeleListScreenState extends ConsumerState<ModeleListScreen> {
         actions: [
           IconButton(
             tooltip: _archives ? 'Modèles actifs' : 'Modèles archivés',
-            icon: Icon(_archives ? Icons.unarchive_outlined : Icons.archive_outlined),
+            icon: Icon(_archives ? AppIcons.unarchive : AppIcons.archive),
             onPressed: () => setState(() => _archives = !_archives),
           ),
         ],
@@ -92,11 +93,11 @@ class _ModeleListScreenState extends ConsumerState<ModeleListScreen> {
       ),
       floatingActionButton: _archives
           ? null
-          : FloatingActionButton.large(
+          : FloatingActionButton(
               heroTag: 'fab_modeles',
               onPressed: _ouvrir,
               tooltip: 'Nouveau modèle',
-              child: const Icon(Icons.add),
+              child: const Icon(AppIcons.addSimple),
             ),
     );
   }
@@ -118,7 +119,7 @@ class _CarteModele extends ConsumerWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Expanded(child: PhotoLocale(modele.photoPrincipale, icone: Icons.checkroom)),
+            Expanded(child: PhotoLocale(modele.photoPrincipale, icone: AppIcons.navModels)),
             Padding(
               padding: const EdgeInsets.all(8),
               child: Column(
@@ -133,7 +134,7 @@ class _CarteModele extends ConsumerWidget {
                     ].join(' · '),
                     style: theme.textTheme.bodySmall,
                   ),
-                  if (modele.prixIndicatif != null && ref.watch(estAdminProvider))
+                  if (modele.prixIndicatif != null && ref.watch(peutVoirFinancesProvider))
                     Text(formatFcfa(modele.prixIndicatif!), style: theme.textTheme.labelLarge),
                 ],
               ),

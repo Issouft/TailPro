@@ -114,6 +114,7 @@ class UtilisateursScreen extends ConsumerWidget {
         if (actif) ...[
           titre('Verrouillage'),
           DropdownButtonFormField<int>(
+            key: ValueKey('verrou-$minutes'),
             initialValue: _delais.containsKey(minutes) ? minutes : 5,
             isExpanded: true,
             decoration: const InputDecoration(
@@ -127,6 +128,24 @@ class UtilisateursScreen extends ConsumerWidget {
               if (v == null) return;
               await ref.read(parametresRepositoryProvider).enregistrerVerrou(v);
               ref.invalidate(parametresProvider);
+            },
+          ),
+          FutureBuilder<bool>(
+            future: ref.read(biometrieProvider).disponible(),
+            builder: (context, snap) {
+              if (snap.data != true) return const SizedBox.shrink();
+              final bioActive = ref.watch(parametresProvider).value?.biometrieActive ?? true;
+              return SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                secondary: const Icon(Icons.fingerprint),
+                title: const Text('Déverrouillage par biométrie'),
+                subtitle: const Text('Empreinte digitale ou reconnaissance faciale'),
+                value: bioActive,
+                onChanged: (oui) async {
+                  await ref.read(parametresRepositoryProvider).enregistrerBiometrie(oui);
+                  ref.invalidate(parametresProvider);
+                },
+              );
             },
           ),
           if (moi != null && moi.estAdmin && moi.id != null) ...[

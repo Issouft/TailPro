@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/format.dart';
+import '../../core/icons/app_icons.dart';
 import '../../models/commande.dart';
 import '../../providers.dart';
 import 'commande_detail_screen.dart';
@@ -25,23 +26,23 @@ class CommandeTile extends ConsumerWidget {
       leading: CircleAvatar(
         backgroundColor: retard ? theme.colorScheme.errorContainer : null,
         child: Icon(switch (c.statut) {
-          StatutCommande.enCours => Icons.content_cut,
-          StatutCommande.prete => Icons.check_circle_outline,
-          StatutCommande.livree => Icons.done_all,
-          StatutCommande.annulee => Icons.block,
+          StatutCommande.enCours => AppIcons.sewing,
+          StatutCommande.prete => AppIcons.ready,
+          StatutCommande.livree => AppIcons.doneAll,
+          StatutCommande.annulee => AppIcons.cancelled,
         }),
       ),
       title: Text(afficherClient ? c.clientNom : (ouvrage.isEmpty ? 'Commande n° ${c.id}' : ouvrage)),
       subtitle: Text([
         if (afficherClient && ouvrage.isNotEmpty) ouvrage,
         '${c.statut.libelle} · ${formatJourRelatif(c.dateRdv)}',
-        if (c.reste > 0 && c.statut != StatutCommande.annulee && ref.watch(estAdminProvider))
+        if (c.reste > 0 && c.statut != StatutCommande.annulee && ref.watch(peutVoirFinancesProvider))
           'Reste ${formatFcfa(c.reste)}',
       ].join('\n')),
       isThreeLine: afficherClient && ouvrage.isNotEmpty,
       trailing: retard
-          ? Icon(Icons.warning_amber, color: theme.colorScheme.error)
-          : const Icon(Icons.chevron_right),
+          ? Icon(AppIcons.warning, color: theme.colorScheme.error)
+          : const Icon(AppIcons.arrowNext, size: 18),
       onTap: () => Navigator.push(
         context,
         MaterialPageRoute(builder: (_) => CommandeDetailScreen(commandeId: c.id!)),

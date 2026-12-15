@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/icons/app_icons.dart';
+import '../../core/theme/app_theme.dart';
 import '../../models/commande.dart';
 import '../../models/suivi_client.dart';
 import '../../providers.dart';
@@ -43,16 +45,15 @@ class _ClientListScreenState extends ConsumerState<ClientListScreen> {
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
             child: TextField(
-              // Champ blanc sur la barre bleue.
               decoration: InputDecoration(
                 hintText: 'Nom ou téléphone',
-                prefixIcon: const Icon(Icons.search),
+                prefixIcon: const Icon(AppIcons.search),
                 isDense: true,
                 filled: true,
-                fillColor: Colors.white,
+                fillColor: Theme.of(context).colorScheme.surfaceContainerHigh,
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(28),
-                  borderSide: BorderSide.none,
+                  borderSide: BorderSide(color: Theme.of(context).colorScheme.outline),
                 ),
               ),
               onChanged: (t) => setState(() => _recherche = t),
@@ -101,7 +102,7 @@ class _ClientListScreenState extends ConsumerState<ClientListScreen> {
         heroTag: 'fab_clients',
         onPressed: _nouveauClient,
         tooltip: 'Nouveau client',
-        child: const Icon(Icons.person_add),
+        child: const Icon(AppIcons.personAdd),
       ),
     );
   }
@@ -116,21 +117,22 @@ class BadgeStatut extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final p = context.palette;
     final (fond, texte) = suivi.enRetard
-        ? (cs.errorContainer, cs.onErrorContainer)
+        ? (p.dangerBg, p.danger)
         : switch (suivi.statut) {
-            StatutCommande.enCours => (cs.primaryContainer, cs.onPrimaryContainer),
-            StatutCommande.prete => (Colors.green.shade100, Colors.green.shade900),
+            StatutCommande.enCours => (p.primarySurface, p.primary),
+            StatutCommande.prete => (p.successBg, p.success),
             StatutCommande.livree => (cs.secondaryContainer, cs.onSecondaryContainer),
-            StatutCommande.annulee => (cs.surfaceContainerHighest, cs.outline),
+            StatutCommande.annulee => (cs.surfaceContainerHighest, p.textMuted),
           };
     final icone = suivi.enRetard
-        ? Icons.warning_amber
+        ? AppIcons.warning
         : switch (suivi.statut) {
-            StatutCommande.enCours => Icons.content_cut,
-            StatutCommande.prete => Icons.check_circle_outline,
-            StatutCommande.livree => Icons.done_all,
-            StatutCommande.annulee => Icons.block,
+            StatutCommande.enCours => AppIcons.sewing,
+            StatutCommande.prete => AppIcons.ready,
+            StatutCommande.livree => AppIcons.doneAll,
+            StatutCommande.annulee => AppIcons.cancelled,
           };
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),

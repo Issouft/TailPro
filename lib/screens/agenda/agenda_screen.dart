@@ -3,56 +3,78 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/format.dart';
+import '../../core/icons/app_icons.dart';
 import '../../models/client.dart';
 import '../../models/rendez_vous.dart';
 import '../../providers.dart';
 import '../clients/choix_client_screen.dart';
 import '../commandes/commande_tile.dart';
+import 'calendrier_charge.dart';
 
-/// Livraisons et rendez-vous des 60 prochains jours, regroupés par jour.
-class AgendaScreen extends ConsumerWidget {
+/// Livraisons et rendez-vous des 60 prochains jours, en liste ou calendrier mensuel.
+class AgendaScreen extends ConsumerStatefulWidget {
   const AgendaScreen({super.key});
 
+  @override
+  ConsumerState<AgendaScreen> createState() => _AgendaScreenState();
+}
+
+class _AgendaScreenState extends ConsumerState<AgendaScreen> {
   static const _horizon = 60;
+  bool _vueCalendrier = false;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final agenda = ref.watch(agendaProvider(_horizon));
     final activite = ref.watch(activiteProvider);
     final retards = activite.value?.enRetard ?? const [];
     final theme = Theme.of(context);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Agenda')),
-      body: agenda.when(
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (e, _) => Center(child: Text('Erreur : $e')),
-        data: (jours) {
-          if (jours.isEmpty && retards.isEmpty) {
-            return const Center(
-              child: Text('Rien de prévu pour les prochaines semaines.', textAlign: TextAlign.center),
-            );
-          }
-          return ListView(
-            padding: const EdgeInsets.only(bottom: 96),
-            children: [
-              if (retards.isNotEmpty) ...[
-                _EnTete('En retard (${retards.length})', couleur: theme.colorScheme.error),
-                for (final c in retards) CommandeTile(commande: c),
-              ],
-              for (final j in jours) ...[
-                _EnTete(formatJourRelatif(j.jour)),
-                for (final r in j.rendezVous) _RdvTile(rdv: r),
-                for (final c in j.livraisons) CommandeTile(commande: c),
-              ],
-            ],
-          );
-        },
+      appBar: AppBar(
+        title: const Text('Agenda'),
+        actions: [
+          IconButton(
+            tooltip: _vueCalendrier ? 'Vue liste' : 'Vue calendrier',
+            icon: Icon(_vueCalendrier ? Icons.view_list_outlined : Icons.calendar_month_outlined),
+            onPressed: () => setState(() => _vueCalendrier = !_vueCalendrier),
+          ),
+        ],
       ),
+      body: _vueCalendrier
+          ? const CalendrierCharge()
+          : agenda.when(
+              loading: () => const Center(child: CircularProgressIndicator()),
+              error: (e, _) => Center(child: Text('Erreur : $e')),
+              data: (jours) {
+                if (jours.isEmpty && retards.isEmpty) {
+                  return const Center(
+                    child: Text(
+                      'Rien de prévu pour les prochaines semaines.',
+                      textAlign: TextAlign.center,
+                    ),
+                  );
+                }
+                return ListView(
+                  padding: const EdgeInsets.only(bottom: 96),
+                  children: [
+                    if (retards.isNotEmpty) ...[
+                      _EnTete('En retard (${retards.length})', couleur: theme.colorScheme.error),
+                      for (final c in retards) CommandeTile(commande: c),
+                    ],
+                    for (final j in jours) ...[
+                      _EnTete(formatJourRelatif(j.jour)),
+                      for (final r in j.rendezVous) RdvTile(rdv: r),
+                      for (final c in j.livraisons) CommandeTile(commande: c),
+                    ],
+                  ],
+                );
+              },
+            ),
       floatingActionButton: FloatingActionButton.extended(
         heroTag: 'fab_agenda',
         onPressed: () => nouveauRendezVous(context, ref),
-        icon: const Icon(Icons.add),
+        icon: const Icon(AppIcons.addSimple),
         label: const Text('Rendez-vous'),
       ),
     );
@@ -77,24 +99,28 @@ class _EnTete extends StatelessWidget {
       );
 }
 
-class _RdvTile extends ConsumerWidget {
-  const _RdvTile({required this.rdv});
+class RdvTile extends ConsumerWidget {
+  const RdvTile({super.key, required this.rdv, this.afficherDate = false});
 
   final RendezVous rdv;
+  final bool afficherDate;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final fait = rdv.statut == 'fait';
+    final titre = afficherDate
+        ? '${formatJourRelatif(rdv.dateHeure)} · ${formatHeure(rdv.dateHeure)}'
+        : '${formatHeure(rdv.dateHeure)} · ${rdv.clientNom}';
     return ListTile(
       leading: CircleAvatar(
         child: Icon(switch (rdv.type) {
-          'essayage' => Icons.accessibility_new,
-          'mesure' => Icons.straighten,
-          _ => Icons.event,
+          'essayage' => AppIcons.fitting,
+          'mesure' => AppIcons.measures,
+          _ => AppIcons.calendar,
         }),
       ),
       title: Text(
-        '${formatHeure(rdv.dateHeure)} · ${rdv.clientNom}',
+        titre,
         style: fait ? const TextStyle(decoration: TextDecoration.lineThrough) : null,
       ),
       subtitle: Text([rdv.libelleType, if (rdv.note.isNotEmpty) rdv.note].join(' · ')),
@@ -115,7 +141,7 @@ class _RdvTile extends ConsumerWidget {
           PopupMenuItem(value: 'fait', child: Text(fait ? 'Remettre à faire' : 'Marquer comme fait')),
           if (rdv.clientTelephone.isNotEmpty)
             const PopupMenuItem(value: 'appeler', child: Text('Appeler le client')),
-          if (ref.read(estAdminProvider))
+          if (ref.read(peutSupprimerProvider))
             const PopupMenuItem(value: 'supprimer', child: Text('Supprimer')),
         ],
       ),

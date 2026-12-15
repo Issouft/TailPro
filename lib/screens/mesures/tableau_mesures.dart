@@ -16,7 +16,7 @@ class TableauMesures extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          '${libellesGabarit[prise.gabarit] ?? prise.gabarit} · ${formatDateCourte(prise.date)}',
+          '${libellesGabarit[prise.gabarit] ?? prise.gabarit} · ${prise.libelleTypeVetement} · ${formatDateCourte(prise.date)}',
           style: theme.textTheme.labelLarge,
         ),
         const SizedBox(height: 8),

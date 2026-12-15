@@ -20,7 +20,12 @@ class AppDatabase {
   ///      et délai avant verrouillage (`parametres.verrou_minutes`).
   /// v8 : préparation de la synchronisation en ligne — identifiant unique (`uid`),
   ///      date de modification (`maj`), indicateur `envoye` et table `suppressions`.
-  static const int version = 8;
+  /// v9 : apparence multi-thèmes et motifs d'arrière-plan (`theme_id`, `motif_id`).
+  /// v10 : type d'élément sur les prises de mesures (`type_vetement`) et activation
+  ///       du déverrouillage biométrique (`parametres.biometrie_active`).
+  /// v11 : état de synchronisation cloud (`etat_synchro`) et suivi des photos (`photos_sync`).
+  /// v12 : indicateur d'affichage du carrousel de bienvenue (`etat_synchro.bienvenue_vue`).
+  static const int version = 12;
 
   /// Tables partagées entre les téléphones de l'atelier. Les tables de liaison
   /// (`valeurs_mesure`, `commande_modeles`) voyagent avec leur fiche parente.
@@ -100,6 +105,29 @@ class AppDatabase {
           if (ancienne < 8) {
             await _preparerSynchro(db);
           }
+          if (ancienne < 9) {
+            for (final colonne in _colonnesApparence) {
+              await db.execute('ALTER TABLE parametres ADD COLUMN $colonne');
+            }
+          }
+          if (ancienne < 10) {
+            await db.execute(
+                "ALTER TABLE prises_mesure ADD COLUMN type_vetement TEXT NOT NULL DEFAULT 'ensemble'");
+            await db.execute('ALTER TABLE parametres ADD COLUMN $_colonneBiometrie');
+          }
+          if (ancienne < 11) {
+            await _creerTablesSynchroCloud(db);
+          }
+          if (ancienne < 12) {
+            final cols = (await db.rawQuery('PRAGMA table_info(etat_synchro)'))
+                .map((c) => c['name'] as String)
+                .toSet();
+            if (!cols.contains('bienvenue_vue')) {
+              await db.execute(
+                'ALTER TABLE etat_synchro ADD COLUMN bienvenue_vue INTEGER NOT NULL DEFAULT 1',
+              );
+            }
+          }
         },
       ),
     );
@@ -107,6 +135,38 @@ class AppDatabase {
   }
 
   Future<void> close() => db.close();
+
+  /// Vide les données métier locales (avant de rejoindre un atelier ou après révocation)
+  /// tout en conservant les préférences locales d'apparence et de notifications.
+  Future<void> viderDonneesAtelier() async {
+    await db.transaction((txn) async {
+      await txn.execute('DELETE FROM rendez_vous');
+      await txn.execute('DELETE FROM commande_modeles');
+      await txn.execute('DELETE FROM commandes');
+      await txn.execute('DELETE FROM valeurs_mesure');
+      await txn.execute('DELETE FROM prises_mesure');
+      await txn.execute('DELETE FROM modeles');
+      await txn.execute('DELETE FROM clients');
+      await txn.execute('DELETE FROM champs_mesure');
+      await txn.execute('DELETE FROM periodes_forte_demande');
+      await txn.execute('DELETE FROM suppressions');
+      await txn.execute('DELETE FROM photos_sync');
+      await txn.update(
+        'etat_synchro',
+        {'derniere_synchro_ms': 0},
+        where: 'id = 1',
+      );
+    });
+  }
+
+  /// Indique si la base contient déjà des données métier (clients, commandes ou modèles).
+  Future<bool> aDesDonneesMetier() async {
+    for (final t in ['clients', 'commandes', 'modeles']) {
+      final res = await db.rawQuery('SELECT COUNT(*) AS n FROM $t');
+      if ((Sqflite.firstIntValue(res) ?? 0) > 0) return true;
+    }
+    return false;
+  }
 
   /// Fichier de la base sur le téléphone.
   static Future<String> cheminParDefaut([DatabaseFactory? factory]) async =>
@@ -122,6 +182,15 @@ class AppDatabase {
   /// v7 : minutes passées hors de l'appli avant de redemander le code PIN.
   static const _colonneVerrou = 'verrou_minutes INTEGER NOT NULL DEFAULT 5';
 
+  /// v9 : thème visuel et motif d'arrière-plan (alignés sur MobM).
+  static const _colonnesApparence = [
+    "theme_id TEXT NOT NULL DEFAULT 'daylight_light'",
+    "motif_id TEXT NOT NULL DEFAULT 'faso_diamonds'",
+  ];
+
+  /// v10 : déverrouillage biométrique (empreinte / visage) si l'appareil le supporte.
+  static const _colonneBiometrie = 'biometrie_active INTEGER NOT NULL DEFAULT 1';
+
   /// `pin` et `secours` : empreintes (jamais le code en clair), voir services/code_pin.dart.
   static const _tableUtilisateurs = '''
       CREATE TABLE utilisateurs (
@@ -131,6 +200,36 @@ class AppDatabase {
         pin TEXT,
         secours TEXT
       )''';
+
+  /// v11 : état local de la connexion à l'atelier cloud et suivi des photos.
+  static Future<void> _creerTablesSynchroCloud(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS etat_synchro (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        atelier_id TEXT,
+        atelier_nom TEXT NOT NULL DEFAULT '',
+        user_uid TEXT,
+        user_email TEXT NOT NULL DEFAULT '',
+        user_nom TEXT NOT NULL DEFAULT '',
+        role_preset TEXT NOT NULL DEFAULT 'chef_atelier',
+        permissions_json TEXT NOT NULL DEFAULT '',
+        est_proprietaire INTEGER NOT NULL DEFAULT 0,
+        derniere_synchro_ms INTEGER NOT NULL DEFAULT 0,
+        bienvenue_vue INTEGER NOT NULL DEFAULT 0
+      )''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS photos_sync (
+        chemin_local TEXT PRIMARY KEY,
+        storage_path TEXT,
+        etat TEXT NOT NULL DEFAULT 'en_attente_envoi',
+        maj INTEGER NOT NULL DEFAULT 0
+      )''');
+    await db.insert(
+      'etat_synchro',
+      {'id': 1},
+      conflictAlgorithm: ConflictAlgorithm.ignore,
+    );
+  }
 
   static Future<bool> _tableExiste(Database db, String nom) async => (await db.query(
         'sqlite_master',
@@ -274,6 +373,7 @@ class AppDatabase {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
         gabarit TEXT NOT NULL,
+        type_vetement TEXT NOT NULL DEFAULT 'ensemble',
         date TEXT NOT NULL,
         remarque TEXT NOT NULL DEFAULT ''
       )''');
@@ -352,7 +452,9 @@ class AppDatabase {
         jours_par_piece_supp INTEGER NOT NULL DEFAULT 1,
         unite TEXT NOT NULL DEFAULT 'cm',
         ${_colonnesNotifications.join(',\n        ')},
-        $_colonneVerrou
+        $_colonneVerrou,
+        ${_colonnesApparence.join(',\n        ')},
+        $_colonneBiometrie
       )''');
 
     batch.execute('''
@@ -366,6 +468,7 @@ class AppDatabase {
 
     batch.execute(_tableUtilisateurs);
     await batch.commit(noResult: true);
+    await _creerTablesSynchroCloud(db);
   }
 
   /// Gabarit par défaut (F-M2) : libellé, plage habituelle en cm (alerte hors plage).

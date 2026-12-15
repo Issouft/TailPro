@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/icons/app_icons.dart';
 import '../providers.dart';
 import 'accueil_screen.dart';
 import 'agenda/agenda_screen.dart';
@@ -65,11 +66,31 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         selectedIndex: _index,
         onDestinationSelected: _allerA,
         destinations: const [
-          NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home), label: 'Accueil'),
-          NavigationDestination(icon: Icon(Icons.people_outline), selectedIcon: Icon(Icons.people), label: 'Clients'),
-          NavigationDestination(icon: Icon(Icons.receipt_long_outlined), selectedIcon: Icon(Icons.receipt_long), label: 'Commandes'),
-          NavigationDestination(icon: Icon(Icons.calendar_month_outlined), selectedIcon: Icon(Icons.calendar_month), label: 'Agenda'),
-          NavigationDestination(icon: Icon(Icons.checkroom_outlined), selectedIcon: Icon(Icons.checkroom), label: 'Modèles'),
+          NavigationDestination(
+            icon: Icon(AppIcons.navHome),
+            selectedIcon: Icon(AppIcons.navHomeActive),
+            label: 'Accueil',
+          ),
+          NavigationDestination(
+            icon: Icon(AppIcons.navClients),
+            selectedIcon: Icon(AppIcons.navClientsActive),
+            label: 'Clients',
+          ),
+          NavigationDestination(
+            icon: Icon(AppIcons.navOrders),
+            selectedIcon: Icon(AppIcons.navOrdersActive),
+            label: 'Commandes',
+          ),
+          NavigationDestination(
+            icon: Icon(AppIcons.navAgenda),
+            selectedIcon: Icon(AppIcons.navAgendaActive),
+            label: 'Agenda',
+          ),
+          NavigationDestination(
+            icon: Icon(AppIcons.navModels),
+            selectedIcon: Icon(AppIcons.navModelsActive),
+            label: 'Modèles',
+          ),
         ],
       ),
     );

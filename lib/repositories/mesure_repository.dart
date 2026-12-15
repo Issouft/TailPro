@@ -43,6 +43,7 @@ class MesureRepository {
         final id = await txn.insert('prises_mesure', {
           'client_id': prise.clientId,
           'gabarit': prise.gabarit,
+          'type_vetement': prise.typeVetement,
           'date': prise.date.toIso8601String(),
           'remarque': prise.remarque,
         });

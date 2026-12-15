@@ -7,6 +7,7 @@ import 'package:intl/date_symbol_data_local.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:tail_pro/core/database.dart';
 import 'package:tail_pro/core/format.dart';
+import 'package:tail_pro/core/icons/app_icons.dart';
 import 'package:tail_pro/main.dart';
 import 'package:tail_pro/models/client.dart';
 import 'package:tail_pro/models/commande.dart';
@@ -68,7 +69,7 @@ void main() {
     await attendre(tester);
     expect(find.textContaining('Aucun client'), findsOneWidget);
 
-    await tester.tap(find.byIcon(Icons.person_add));
+    await tester.tap(find.byIcon(AppIcons.personAdd));
     await attendre(tester);
     await tester.enterText(find.widgetWithText(TextFormField, 'Nom *'), 'OUEDRAOGO');
     await tester.enterText(find.widgetWithText(TextFormField, 'Prénom'), 'Awa');

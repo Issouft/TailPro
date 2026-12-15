@@ -2,6 +2,100 @@ const gabarits = ['homme', 'femme', 'enfant'];
 
 const libellesGabarit = {'homme': 'Homme', 'femme': 'Femme', 'enfant': 'Enfant'};
 
+/// Types d'éléments / vêtements pour lesquels on prend des mesures.
+const typesVetement = [
+  'ensemble',
+  'chemise',
+  'pantalon',
+  'robe',
+  'jupe',
+  'boubou',
+  'autre',
+];
+
+const libellesTypeVetement = {
+  'ensemble': 'Ensemble / Complet',
+  'chemise': 'Chemise / Haut',
+  'pantalon': 'Pantalon',
+  'robe': 'Robe',
+  'jupe': 'Jupe / Pagne',
+  'boubou': 'Boubou',
+  'autre': 'Autre',
+};
+
+/// Champs standards associés à chaque type d'élément.
+const _champsParVetement = <String, Set<String>>{
+  'chemise': {
+    'Tour de cou',
+    'Épaules',
+    'Poitrine',
+    'Taille',
+    'Longueur buste',
+    'Longueur manche',
+    'Tour de bras',
+    'Poignet',
+  },
+  'pantalon': {
+    'Taille',
+    'Bassin',
+    'Tour de cuisse',
+    'Longueur pantalon',
+    'Bas de pantalon',
+  },
+  'robe': {
+    'Tour de cou',
+    'Épaules',
+    'Poitrine',
+    'Taille',
+    'Bassin',
+    'Longueur buste',
+    'Longueur manche',
+    'Tour de bras',
+    'Longueur totale',
+  },
+  'jupe': {
+    'Taille',
+    'Bassin',
+    'Longueur jupe/pagne',
+  },
+  'boubou': {
+    'Tour de cou',
+    'Épaules',
+    'Poitrine',
+    'Longueur manche',
+    'Tour de bras',
+    'Longueur totale',
+  },
+};
+
+const _tousChampsStandards = {
+  'Tour de cou',
+  'Épaules',
+  'Poitrine',
+  'Taille',
+  'Bassin',
+  'Longueur buste',
+  'Longueur manche',
+  'Tour de bras',
+  'Poignet',
+  'Longueur totale',
+  'Tour de cuisse',
+  'Longueur pantalon',
+  'Bas de pantalon',
+  'Longueur jupe/pagne',
+};
+
+/// Filtre les champs d'un gabarit selon le type d'élément choisi.
+/// Les champs personnalisés ajoutés par l'atelier restent toujours affichés.
+List<ChampMesure> filtrerChampsParVetement(List<ChampMesure> champs, String typeVetement) {
+  final cibles = _champsParVetement[typeVetement];
+  if (cibles == null) return champs;
+  return [
+    for (final c in champs)
+      if (cibles.contains(c.libelle) || !_tousChampsStandards.contains(c.libelle)) c,
+  ];
+}
+
 /// Un champ du gabarit de mesures (paramétrable par l'atelier).
 class ChampMesure {
   const ChampMesure({
@@ -46,6 +140,7 @@ class PriseMesure {
     this.id,
     required this.clientId,
     required this.gabarit,
+    this.typeVetement = 'ensemble',
     required this.date,
     this.remarque = '',
     this.valeurs = const [],
@@ -54,9 +149,12 @@ class PriseMesure {
   final int? id;
   final int clientId;
   final String gabarit;
+  final String typeVetement;
   final DateTime date;
   final String remarque;
   final List<ValeurMesure> valeurs;
+
+  String get libelleTypeVetement => libellesTypeVetement[typeVetement] ?? typeVetement;
 
   factory PriseMesure.fromMap(Map<String, Object?> m,
           [List<ValeurMesure> valeurs = const []]) =>
@@ -64,6 +162,7 @@ class PriseMesure {
         id: m['id'] as int,
         clientId: m['client_id'] as int,
         gabarit: m['gabarit'] as String,
+        typeVetement: (m['type_vetement'] as String?) ?? 'ensemble',
         date: DateTime.parse(m['date'] as String),
         remarque: m['remarque'] as String,
         valeurs: valeurs,

@@ -19,6 +19,18 @@ class ParametresRepository {
   Future<void> enregistrerVerrou(int minutes) =>
       _db.update('parametres', {'verrou_minutes': minutes}, where: 'id = 1');
 
+  Future<void> enregistrerBiometrie(bool active) =>
+      _db.update('parametres', {'biometrie_active': active ? 1 : 0}, where: 'id = 1');
+
+  Future<void> enregistrerApparence({String? themeId, String? motifId}) {
+    final valeurs = <String, Object?>{
+      if (themeId != null) 'theme_id': themeId,
+      if (motifId != null) 'motif_id': motifId,
+    };
+    if (valeurs.isEmpty) return Future.value();
+    return _db.update('parametres', valeurs, where: 'id = 1');
+  }
+
   Future<List<PeriodeForteDemande>> periodes() async {
     final rows = await _db.query('periodes_forte_demande', orderBy: 'debut');
     return rows.map(PeriodeForteDemande.fromMap).toList();

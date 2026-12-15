@@ -184,7 +184,8 @@ class _ModeleFormScreenState extends ConsumerState<ModeleFormScreen> {
   @override
   Widget build(BuildContext context) {
     final existant = widget.modele;
-    final admin = ref.watch(estAdminProvider);
+    final voirFinances = ref.watch(peutVoirFinancesProvider);
+    final peutSupprimer = ref.watch(peutSupprimerProvider);
     return Scaffold(
       appBar: AppBar(
         title: Text(existant != null
@@ -199,7 +200,7 @@ class _ModeleFormScreenState extends ConsumerState<ModeleFormScreen> {
                   value: 'archiver',
                   child: Text(existant.actif ? 'Archiver' : 'Désarchiver'),
                 ),
-                if (admin) const PopupMenuItem(value: 'supprimer', child: Text('Supprimer')),
+                if (peutSupprimer) const PopupMenuItem(value: 'supprimer', child: Text('Supprimer')),
               ],
             ),
         ],
@@ -237,7 +238,7 @@ class _ModeleFormScreenState extends ConsumerState<ModeleFormScreen> {
             Row(
               children: [
                 // Prix : administrateur seulement (l'employé garde le prix existant).
-                if (admin) ...[
+                if (voirFinances) ...[
                   Expanded(
                     child: TextFormField(
                       controller: _prix,

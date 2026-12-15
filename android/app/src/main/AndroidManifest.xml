@@ -1,8 +1,15 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Authentification Firebase et synchronisation cloud -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <!-- Rappels : POST_NOTIFICATIONS est déclarée par flutter_local_notifications.
          Reprogrammer les rappels après un redémarrage du téléphone. Pas d'alarme
          exacte (SCHEDULE_EXACT_ALARM) : refusée par défaut depuis Android 14. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <!-- Déverrouillage biométrique (empreinte / visage) -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
+    <!-- Import rapide d'un client depuis les contacts du téléphone -->
+    <uses-permission android:name="android.permission.READ_CONTACTS"/>
     <application
         android:label="Tail Pro"
         android:name="${applicationName}"

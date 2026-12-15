@@ -4,6 +4,11 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// Applique le plugin Google Services automatiquement dès que google-services.json est présent.
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+}
+
 android {
     namespace = "com.issouft.tailpro"
     //compileSdk = flutter.compileSdkVersion

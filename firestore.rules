@@ -1,0 +1,707 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — Tail Pro (Atelier de Couture)
+// ===============================================================
+//
+// Collection: users/{uid}
+// Document ID: Firebase Auth UID
+// Fields:
+//   - nom: string (optional, 0..120) - display name
+//   - email: string (optional, 0..254, valid email or empty) - user email (PII)
+//   - atelierId: string | null (optional, 0..128) - active workshop ID
+//   - photoUrl: string | null (optional, 0..1000) - profile photo URL
+//   - creeLe: int | timestamp (optional, immutable if set) - creation time
+//   - maj: int | timestamp (optional) - last update time
+//
+// Collection: ateliers/{atelierId}
+// Document ID: workshop UUID/ID
+// Fields:
+//   - nom: string (required, 1..120) - workshop name
+//   - ownerUid: string (required, 1..128, immutable) - creator/owner Auth UID
+//   - telephone: string (optional, 0..40) - workshop phone
+//   - logoStoragePath: string | null (optional, 0..500, scoped to ateliers/{atelierId}/)
+//   - creeLe: int | timestamp (optional, immutable if set)
+//   - maj: int | timestamp (optional)
+//
+// Collection: ateliers/{atelierId}/membres/{memberUid}
+// Document ID: member's Firebase Auth UID
+// Fields:
+//   - uid: string (optional, must equal memberUid, immutable)
+//   - atelierId: string (optional, must equal atelierId, immutable)
+//   - nom: string (required, 1..120)
+//   - email: string (required, 0..254, valid email or empty)
+//   - rolePreset: string (required, enum: chef_atelier|gerant|receptionniste|tailleur|personnalise)
+//   - permissions: map (required, exact keys: voirFinances, encaisser, supprimer,
+//                       gererCatalogue, gererParametres, gererEquipe — all bool)
+//   - actif: bool (required)
+//   - estProprietaire: bool (required, immutable after creation)
+//   - appareilNom: string (optional, 0..120)
+//   - rejointLe: int | timestamp (optional, immutable if set)
+//   - ajoutePar: string | null (optional, 0..128)
+//   - invitationId: string | null (optional, 0..128, required when joining via invitation, immutable)
+//   - tokenHash: string | null (optional, 64-char SHA-256 hex, required when joining via invitation, immutable)
+//   - maj: int | timestamp (optional)
+//
+// Collection: ateliers/{atelierId}/invitations/{inviteId}
+// Document ID: invitation ID
+// Fields:
+//   - atelierId: string (required, must equal atelierId, immutable)
+//   - atelierNom: string (required, 1..120)
+//   - tokenHash: string (required, 64-char hex SHA-256 hash, immutable)
+//   - rolePreset: string (required, valid rolePreset enum, immutable)
+//   - permissions: map (required, valid permissions map, immutable)
+//   - creePar: string (required, 1..128, must equal request.auth.uid on create, immutable)
+//   - creeLe: int (required, epoch ms, immutable)
+//   - expireLe: int (required, epoch ms > creeLe, immutable)
+//   - maxUtilisations: int (required, 1..100, immutable)
+//   - utilisations: int (required, 0 on create, 0..maxUtilisations)
+//   - revoquee: bool (required, false on create)
+//
+// Synced Workshop Subcollections under ateliers/{atelierId}/:
+//   All support offline-first LWW sync metadata:
+//     - uid: string (optional, must equal doc ID if present)
+//     - maj: int (required, epoch ms >= 0)
+//     - supprime: bool (optional; when true, document is a soft-delete tombstone)
+//   1. clients/{uid}
+//   2. champs_mesure/{uid}
+//   3. prises_mesure/{uid}
+//   4. modeles/{uid}
+//   5. commandes/{uid}
+//   6. rendez_vous/{uid}
+//   7. periodes_forte_demande/{uid}
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Core Auth & Ownership Helpers
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string
+        && email.size() <= 254
+        && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data)
+        || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalNullableString(data, field, maxLen) {
+      return !(field in data)
+        || data[field] == null
+        || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalTimestampOrInt(data, field) {
+      return !(field in data)
+        || data[field] == null
+        || data[field] is int
+        || data[field] is timestamp;
+    }
+
+    function isOptionalBoolOrIntFlag(data, field) {
+      return !(field in data)
+        || data[field] is bool
+        || (data[field] is int && (data[field] == 0 || data[field] == 1));
+    }
+
+    function isOptionalNonNegNumber(data, field, maxVal) {
+      return !(field in data)
+        || data[field] == null
+        || (data[field] is number && data[field] >= 0 && data[field] <= maxVal);
+    }
+
+    function isValidSha256Hex(val) {
+      return val is string
+        && val.size() == 64
+        && val.matches("^[a-fA-F0-9]{64}$");
+    }
+
+    // ===============================================================
+    // Workshop Membership & RBAC Helpers
+    // ===============================================================
+
+    function memberPath(atelierId, uid) {
+      return /databases/$(database)/documents/ateliers/$(atelierId)/membres/$(uid);
+    }
+
+    function isActiveMember(atelierId) {
+      return isAuthenticated()
+        && exists(memberPath(atelierId, request.auth.uid))
+        && get(memberPath(atelierId, request.auth.uid)).data.actif == true;
+    }
+
+    function currentMember(atelierId) {
+      return get(memberPath(atelierId, request.auth.uid)).data;
+    }
+
+    function isAtelierOwnerMember(atelierId) {
+      return isActiveMember(atelierId)
+        && currentMember(atelierId).estProprietaire == true;
+    }
+
+    function isActiveMemberWithPerm(atelierId, perm) {
+      return isActiveMember(atelierId)
+        && (currentMember(atelierId).estProprietaire == true
+            || currentMember(atelierId).permissions[perm] == true);
+    }
+
+    function canDelete(atelierId) {
+      return isActiveMemberWithPerm(atelierId, 'supprimer');
+    }
+
+    function canManageCatalogue(atelierId) {
+      return isActiveMemberWithPerm(atelierId, 'gererCatalogue');
+    }
+
+    function canManageSettings(atelierId) {
+      return isActiveMemberWithPerm(atelierId, 'gererParametres');
+    }
+
+    function canManageTeam(atelierId) {
+      return isActiveMemberWithPerm(atelierId, 'gererEquipe');
+    }
+
+    function canManageFinances(atelierId) {
+      return isActiveMember(atelierId)
+        && (currentMember(atelierId).estProprietaire == true
+            || currentMember(atelierId).permissions.encaisser == true
+            || currentMember(atelierId).permissions.voirFinances == true);
+    }
+
+    function isSoftDelete(data) {
+      return 'supprime' in data && data.supprime == true;
+    }
+
+    // ===============================================================
+    // Shared Domain Validators
+    // ===============================================================
+
+    function isValidRolePreset(role) {
+      return role in [
+        'chef_atelier',
+        'gerant',
+        'receptionniste',
+        'tailleur',
+        'personnalise'
+      ];
+    }
+
+    function isValidPermissionsMap(perms) {
+      return perms is map
+        && perms.keys().hasOnly([
+          'voirFinances',
+          'encaisser',
+          'supprimer',
+          'gererCatalogue',
+          'gererParametres',
+          'gererEquipe'
+        ])
+        && perms.keys().hasAll([
+          'voirFinances',
+          'encaisser',
+          'supprimer',
+          'gererCatalogue',
+          'gererParametres',
+          'gererEquipe'
+        ])
+        && perms.voirFinances is bool
+        && perms.encaisser is bool
+        && perms.supprimer is bool
+        && perms.gererCatalogue is bool
+        && perms.gererParametres is bool
+        && perms.gererEquipe is bool;
+    }
+
+    function isValidSyncBase(data, docUid) {
+      return ('maj' in data) && data.maj is int && data.maj >= 0
+        && (!('uid' in data) || (data.uid is string && data.uid == docUid && data.uid.size() <= 128))
+        && (!('supprime' in data) || data.supprime is bool);
+    }
+
+    // ===============================================================
+    // Collection Validators
+    // ===============================================================
+
+    function isValidUser(data) {
+      return hasOnlyAllowedFields(['nom', 'email', 'atelierId', 'photoUrl', 'creeLe', 'maj'])
+        && isOptionalString(data, 'nom', 120)
+        && (!('email' in data) || data.email == '' || isValidEmail(data.email))
+        && isOptionalNullableString(data, 'atelierId', 128)
+        && isOptionalNullableString(data, 'photoUrl', 1000)
+        && isOptionalTimestampOrInt(data, 'creeLe')
+        && isOptionalTimestampOrInt(data, 'maj');
+    }
+
+    function isValidAtelier(data, atelierId) {
+      return hasOnlyAllowedFields(['nom', 'ownerUid', 'telephone', 'logoStoragePath', 'creeLe', 'maj'])
+        && hasRequiredFields(['nom', 'ownerUid'])
+        && data.nom is string && data.nom.size() >= 1 && data.nom.size() <= 120
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && isOptionalString(data, 'telephone', 40)
+        && (!('logoStoragePath' in data)
+            || data.logoStoragePath == null
+            || data.logoStoragePath == ''
+            || (data.logoStoragePath is string
+                && data.logoStoragePath.size() <= 500
+                && data.logoStoragePath.matches("^ateliers/" + atelierId + "/.*")))
+        && isOptionalTimestampOrInt(data, 'creeLe')
+        && isOptionalTimestampOrInt(data, 'maj');
+    }
+
+    function isValidMember(data, atelierId, memberUid) {
+      return hasOnlyAllowedFields([
+          'uid',
+          'atelierId',
+          'nom',
+          'email',
+          'rolePreset',
+          'permissions',
+          'actif',
+          'estProprietaire',
+          'appareilNom',
+          'rejointLe',
+          'ajoutePar',
+          'invitationId',
+          'tokenHash',
+          'maj'
+        ])
+        && hasRequiredFields(['nom', 'email', 'rolePreset', 'permissions', 'actif', 'estProprietaire'])
+        && (!('uid' in data) || (data.uid is string && data.uid == memberUid))
+        && (!('atelierId' in data) || (data.atelierId is string && data.atelierId == atelierId))
+        && data.nom is string && data.nom.size() >= 1 && data.nom.size() <= 120
+        && data.email is string && (data.email == '' || isValidEmail(data.email))
+        && isValidRolePreset(data.rolePreset)
+        && isValidPermissionsMap(data.permissions)
+        && data.actif is bool
+        && data.estProprietaire is bool
+        && isOptionalString(data, 'appareilNom', 120)
+        && isOptionalTimestampOrInt(data, 'rejointLe')
+        && isOptionalNullableString(data, 'ajoutePar', 128)
+        && isOptionalNullableString(data, 'invitationId', 128)
+        && (!('tokenHash' in data) || data.tokenHash == null || isValidSha256Hex(data.tokenHash))
+        && isOptionalTimestampOrInt(data, 'maj');
+    }
+
+    function isValidInvitationJoin(atelierId, data) {
+      let invPath = /databases/$(database)/documents/ateliers/$(atelierId)/invitations/$(data.invitationId);
+      return ('invitationId' in data)
+        && data.invitationId is string
+        && data.invitationId.size() >= 1 && data.invitationId.size() <= 128
+        && ('tokenHash' in data)
+        && isValidSha256Hex(data.tokenHash)
+        && exists(invPath)
+        && get(invPath).data.revoquee == false
+        && get(invPath).data.utilisations < get(invPath).data.maxUtilisations
+        && get(invPath).data.expireLe > request.time.toMillis()
+        && data.rolePreset == get(invPath).data.rolePreset
+        && data.permissions == get(invPath).data.permissions
+        && data.tokenHash == get(invPath).data.tokenHash;
+    }
+
+    function isValidInvitation(data, atelierId) {
+      return hasOnlyAllowedFields([
+          'atelierId',
+          'atelierNom',
+          'tokenHash',
+          'rolePreset',
+          'permissions',
+          'creePar',
+          'creeLe',
+          'expireLe',
+          'maxUtilisations',
+          'utilisations',
+          'revoquee'
+        ])
+        && hasRequiredFields([
+          'atelierId',
+          'atelierNom',
+          'tokenHash',
+          'rolePreset',
+          'permissions',
+          'creePar',
+          'creeLe',
+          'expireLe',
+          'maxUtilisations',
+          'utilisations',
+          'revoquee'
+        ])
+        && data.atelierId is string && data.atelierId == atelierId
+        && data.atelierNom is string && data.atelierNom.size() >= 1 && data.atelierNom.size() <= 120
+        && isValidSha256Hex(data.tokenHash)
+        && isValidRolePreset(data.rolePreset)
+        && isValidPermissionsMap(data.permissions)
+        && data.creePar is string && data.creePar.size() >= 1 && data.creePar.size() <= 128
+        && data.creeLe is int && data.creeLe >= 0
+        && data.expireLe is int && data.expireLe > data.creeLe
+        && data.maxUtilisations is int && data.maxUtilisations >= 1 && data.maxUtilisations <= 100
+        && data.utilisations is int && data.utilisations >= 0 && data.utilisations <= data.maxUtilisations
+        && data.revoquee is bool;
+    }
+
+    function isValidClient(data, docUid) {
+      return isValidSyncBase(data, docUid)
+        && hasOnlyAllowedFields([
+          'uid', 'maj', 'supprime',
+          'nom', 'prenom', 'telephone', 'sexe', 'quartier', 'photo', 'note', 'archive', 'cree_le'
+        ])
+        && (isSoftDelete(data)
+            || (hasRequiredFields(['nom'])
+                && data.nom is string && data.nom.size() <= 120
+                && isOptionalString(data, 'prenom', 120)
+                && isOptionalString(data, 'telephone', 40)
+                && (!('sexe' in data) || data.sexe in ['H', 'F', 'M', ''])
+                && isOptionalString(data, 'quartier', 120)
+                && isOptionalNullableString(data, 'photo', 1000)
+                && isOptionalString(data, 'note', 2000)
+                && isOptionalBoolOrIntFlag(data, 'archive')
+                && isOptionalString(data, 'cree_le', 64)));
+    }
+
+    function isValidChampMesure(data, docUid) {
+      return isValidSyncBase(data, docUid)
+        && hasOnlyAllowedFields([
+          'uid', 'maj', 'supprime',
+          'libelle', 'gabarit', 'ordre', 'unite', 'actif', 'min_val', 'max_val'
+        ])
+        && (isSoftDelete(data)
+            || (hasRequiredFields(['libelle', 'gabarit'])
+                && data.libelle is string && data.libelle.size() >= 1 && data.libelle.size() <= 120
+                && data.gabarit is string && data.gabarit.size() >= 1 && data.gabarit.size() <= 30
+                && (!('ordre' in data) || (data.ordre is int && data.ordre >= 0 && data.ordre <= 10000))
+                && isOptionalString(data, 'unite', 20)
+                && isOptionalBoolOrIntFlag(data, 'actif')
+                && isOptionalNonNegNumber(data, 'min_val', 10000)
+                && isOptionalNonNegNumber(data, 'max_val', 10000)));
+    }
+
+    function isValidPriseMesure(data, docUid) {
+      return isValidSyncBase(data, docUid)
+        && hasOnlyAllowedFields([
+          'uid', 'maj', 'supprime',
+          'client_uid', 'gabarit', 'type_vetement', 'date', 'remarque', 'valeurs'
+        ])
+        && (isSoftDelete(data)
+            || (hasRequiredFields(['client_uid', 'gabarit', 'date'])
+                && data.client_uid is string && data.client_uid.size() >= 1 && data.client_uid.size() <= 128
+                && data.gabarit is string && data.gabarit.size() >= 1 && data.gabarit.size() <= 30
+                && isOptionalString(data, 'type_vetement', 50)
+                && data.date is string && data.date.size() <= 64
+                && isOptionalString(data, 'remarque', 2000)
+                && (!('valeurs' in data) || (data.valeurs is list && data.valeurs.size() <= 100))));
+    }
+
+    function isValidModele(data, docUid) {
+      return isValidSyncBase(data, docUid)
+        && hasOnlyAllowedFields([
+          'uid', 'maj', 'supprime',
+          'nom', 'categorie', 'prix_indicatif', 'delai_jours', 'photos', 'cree_le', 'actif'
+        ])
+        && (isSoftDelete(data)
+            || (hasRequiredFields(['nom'])
+                && data.nom is string && data.nom.size() >= 1 && data.nom.size() <= 120
+                && isOptionalString(data, 'categorie', 80)
+                && isOptionalNonNegNumber(data, 'prix_indicatif', 1000000000)
+                && (!('delai_jours' in data)
+                    || data.delai_jours == null
+                    || (data.delai_jours is int && data.delai_jours >= 0 && data.delai_jours <= 3650))
+                && (!('photos' in data)
+                    || (data.photos is string && data.photos.size() <= 10000)
+                    || (data.photos is list && data.photos.size() <= 30))
+                && isOptionalString(data, 'cree_le', 64)
+                && isOptionalBoolOrIntFlag(data, 'actif')));
+    }
+
+    function isValidCommande(data, docUid) {
+      return isValidSyncBase(data, docUid)
+        && hasOnlyAllowedFields([
+          'uid', 'maj', 'supprime',
+          'client_uid', 'prise_uid', 'date_commande', 'tissus', 'quantite',
+          'prix_total', 'avance', 'statut', 'date_rdv', 'date_rdv_manuelle',
+          'note', 'photos_modele', 'modele_uids'
+        ])
+        && (isSoftDelete(data)
+            || (hasRequiredFields(['client_uid', 'date_commande', 'statut', 'date_rdv'])
+                && data.client_uid is string && data.client_uid.size() >= 1 && data.client_uid.size() <= 128
+                && isOptionalNullableString(data, 'prise_uid', 128)
+                && data.date_commande is string && data.date_commande.size() <= 64
+                && (!('tissus' in data)
+                    || (data.tissus is string && data.tissus.size() <= 20000)
+                    || (data.tissus is list && data.tissus.size() <= 50))
+                && (!('quantite' in data)
+                    || (data.quantite is int && data.quantite >= 1 && data.quantite <= 10000))
+                && isOptionalNonNegNumber(data, 'prix_total', 1000000000)
+                && isOptionalNonNegNumber(data, 'avance', 1000000000)
+                && data.statut in ['en_cours', 'prete', 'livree', 'annulee', 'enregistree']
+                && data.date_rdv is string && data.date_rdv.size() <= 64
+                && isOptionalBoolOrIntFlag(data, 'date_rdv_manuelle')
+                && isOptionalString(data, 'note', 2000)
+                && (!('photos_modele' in data)
+                    || (data.photos_modele is string && data.photos_modele.size() <= 10000)
+                    || (data.photos_modele is list && data.photos_modele.size() <= 30))
+                && (!('modele_uids' in data)
+                    || (data.modele_uids is list && data.modele_uids.size() <= 50))));
+    }
+
+    function isValidRendezVous(data, docUid) {
+      return isValidSyncBase(data, docUid)
+        && hasOnlyAllowedFields([
+          'uid', 'maj', 'supprime',
+          'client_uid', 'commande_uid', 'type', 'date_heure', 'rappel_envoye', 'statut', 'note'
+        ])
+        && (isSoftDelete(data)
+            || (hasRequiredFields(['client_uid', 'type', 'date_heure', 'statut'])
+                && data.client_uid is string && data.client_uid.size() >= 1 && data.client_uid.size() <= 128
+                && isOptionalNullableString(data, 'commande_uid', 128)
+                && data.type in ['essayage', 'mesure', 'autre', 'livraison']
+                && data.date_heure is string && data.date_heure.size() <= 64
+                && isOptionalBoolOrIntFlag(data, 'rappel_envoye')
+                && data.statut in ['prevu', 'fait', 'annule']
+                && isOptionalString(data, 'note', 2000)));
+    }
+
+    function isValidPeriodeForteDemande(data, docUid) {
+      return isValidSyncBase(data, docUid)
+        && hasOnlyAllowedFields([
+          'uid', 'maj', 'supprime',
+          'libelle', 'debut', 'fin', 'jours_supp'
+        ])
+        && (isSoftDelete(data)
+            || (hasRequiredFields(['libelle', 'debut', 'fin', 'jours_supp'])
+                && data.libelle is string && data.libelle.size() >= 1 && data.libelle.size() <= 120
+                && data.debut is string && data.debut.size() <= 64
+                && data.fin is string && data.fin.size() <= 64
+                && data.jours_supp is int && data.jours_supp >= 0 && data.jours_supp <= 365));
+    }
+
+    // ===============================================================
+    // 1. User Profiles (PII — strictly owner-only)
+    // ===============================================================
+
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid) && isValidUser(request.resource.data);
+      allow update: if isOwner(uid)
+        && isValidUser(request.resource.data)
+        && (!('creeLe' in resource.data) || request.resource.data.creeLe == resource.data.creeLe);
+      allow delete: if isOwner(uid);
+    }
+
+    // ===============================================================
+    // 2. Workshops (Ateliers)
+    // ===============================================================
+
+    match /ateliers/{atelierId} {
+      // Prevent global enumeration of workshops; allow active members (or owner during bootstrap) to read.
+      allow get: if isActiveMember(atelierId)
+        || (isAuthenticated() && resource.data.ownerUid == request.auth.uid);
+      allow list: if false;
+
+      allow create: if isAuthenticated()
+        && request.resource.data.ownerUid == request.auth.uid
+        && isValidAtelier(request.resource.data, atelierId);
+
+      allow update: if canManageSettings(atelierId)
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && (!('creeLe' in resource.data) || request.resource.data.creeLe == resource.data.creeLe)
+        && isValidAtelier(request.resource.data, atelierId);
+
+      allow delete: if isAuthenticated()
+        && resource.data.ownerUid == request.auth.uid;
+
+      // ===============================================================
+      // 3. Workshop Members (ateliers/{atelierId}/membres/{memberUid})
+      // ===============================================================
+
+      match /membres/{memberUid} {
+        // Active members can read the roster; a user can also read their own doc to detect revocation.
+        allow read: if isActiveMember(atelierId) || isOwner(memberUid);
+
+        allow create: if isOwner(memberUid)
+          && isValidMember(request.resource.data, atelierId, memberUid)
+          && (
+            // (a) Workshop owner bootstrapping their own initial owner document
+            //     (getAfter supports both sequential creation and atomic WriteBatch)
+            (getAfter(/databases/$(database)/documents/ateliers/$(atelierId)).data.ownerUid == request.auth.uid
+              && request.resource.data.estProprietaire == true
+              && request.resource.data.actif == true)
+            ||
+            // (b) Authenticated user joining via a valid, unexpired, non-revoked invitation
+            (request.resource.data.estProprietaire == false
+              && request.resource.data.actif == true
+              && isValidInvitationJoin(atelierId, request.resource.data))
+          );
+
+        allow update: if canManageTeam(atelierId)
+          && isValidMember(request.resource.data, atelierId, memberUid)
+          // Ownership flag and identity/audit fields are immutable
+          && request.resource.data.estProprietaire == resource.data.estProprietaire
+          && areImmutableFieldsUnchanged(['uid', 'atelierId', 'rejointLe', 'invitationId', 'tokenHash'])
+          // Cannot deactivate the workshop owner or alter the owner's permissions
+          && (resource.data.estProprietaire != true
+              || (request.resource.data.actif == true
+                  && request.resource.data.permissions == resource.data.permissions))
+          // Non-owner managers cannot escalate their own permissions/rolePreset
+          && (request.auth.uid != memberUid
+              || isAtelierOwnerMember(atelierId)
+              || (request.resource.data.permissions == resource.data.permissions
+                  && request.resource.data.rolePreset == resource.data.rolePreset));
+
+        allow delete: if (canManageTeam(atelierId) && resource.data.estProprietaire != true)
+          || (isOwner(memberUid) && resource.data.estProprietaire != true);
+      }
+
+      // ===============================================================
+      // 4. QR Invitations (ateliers/{atelierId}/invitations/{inviteId})
+      // ===============================================================
+
+      match /invitations/{inviteId} {
+        // Any authenticated user can fetch a specific invite by ID to verify a scanned QR code
+        // (tokenHash is a SHA-256 hash; plaintext token never lives in Firestore).
+        // Listing invitations is restricted to team managers.
+        allow get: if isAuthenticated();
+        allow list: if canManageTeam(atelierId);
+
+        allow create: if canManageTeam(atelierId)
+          && isValidInvitation(request.resource.data, atelierId)
+          && request.resource.data.creePar == request.auth.uid
+          && request.resource.data.utilisations == 0
+          && request.resource.data.revoquee == false;
+
+        allow update: if isValidInvitation(request.resource.data, atelierId)
+          && areImmutableFieldsUnchanged([
+            'atelierId', 'tokenHash', 'rolePreset', 'permissions',
+            'creePar', 'creeLe', 'expireLe', 'maxUtilisations'
+          ])
+          && (
+            // Team manager revoking or managing the invitation
+            canManageTeam(atelierId)
+            ||
+            // Joining user atomically incrementing `utilisations` by exactly +1
+            (isAuthenticated()
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['utilisations'])
+              && request.resource.data.utilisations == resource.data.utilisations + 1
+              && resource.data.utilisations < resource.data.maxUtilisations
+              && resource.data.revoquee == false
+              && resource.data.expireLe > request.time.toMillis())
+          );
+
+        allow delete: if canManageTeam(atelierId);
+      }
+
+      // ===============================================================
+      // 5. Synced Workshop Subcollections
+      // ===============================================================
+
+      // 5a. Clients
+      match /clients/{uid} {
+        allow read: if isActiveMember(atelierId);
+        allow create, update: if isActiveMember(atelierId)
+          && isValidClient(request.resource.data, uid)
+          && (!isSoftDelete(request.resource.data) || canDelete(atelierId));
+        allow delete: if canDelete(atelierId);
+      }
+
+      // 5b. Champs de mesure (settings permission required)
+      match /champs_mesure/{uid} {
+        allow read: if isActiveMember(atelierId);
+        allow create, update: if canManageSettings(atelierId)
+          && isValidChampMesure(request.resource.data, uid)
+          && (!isSoftDelete(request.resource.data) || canDelete(atelierId));
+        allow delete: if canDelete(atelierId);
+      }
+
+      // 5c. Prises de mesure
+      match /prises_mesure/{uid} {
+        allow read: if isActiveMember(atelierId);
+        allow create, update: if isActiveMember(atelierId)
+          && isValidPriseMesure(request.resource.data, uid)
+          && (!isSoftDelete(request.resource.data) || canDelete(atelierId));
+        allow delete: if canDelete(atelierId);
+      }
+
+      // 5d. Modèles (catalogue permission required)
+      match /modeles/{uid} {
+        allow read: if isActiveMember(atelierId);
+        allow create, update: if canManageCatalogue(atelierId)
+          && isValidModele(request.resource.data, uid)
+          && (!isSoftDelete(request.resource.data) || canDelete(atelierId));
+        allow delete: if canDelete(atelierId);
+      }
+
+      // 5e. Commandes (financial fields guarded by encaisser/voirFinances)
+      match /commandes/{uid} {
+        allow read: if isActiveMember(atelierId);
+
+        allow create: if isActiveMember(atelierId)
+          && isValidCommande(request.resource.data, uid)
+          && (!isSoftDelete(request.resource.data) || canDelete(atelierId))
+          && (isSoftDelete(request.resource.data)
+              || (request.resource.data.get('prix_total', 0) == 0
+                  && request.resource.data.get('avance', 0) == 0)
+              || canManageFinances(atelierId));
+
+        allow update: if isActiveMember(atelierId)
+          && isValidCommande(request.resource.data, uid)
+          && (!isSoftDelete(request.resource.data) || canDelete(atelierId))
+          && (isSoftDelete(request.resource.data)
+              || (request.resource.data.get('prix_total', 0) == resource.data.get('prix_total', 0)
+                  && request.resource.data.get('avance', 0) == resource.data.get('avance', 0))
+              || canManageFinances(atelierId));
+
+        allow delete: if canDelete(atelierId);
+      }
+
+      // 5f. Rendez-vous
+      match /rendez_vous/{uid} {
+        allow read: if isActiveMember(atelierId);
+        allow create, update: if isActiveMember(atelierId)
+          && isValidRendezVous(request.resource.data, uid)
+          && (!isSoftDelete(request.resource.data) || canDelete(atelierId));
+        allow delete: if canDelete(atelierId);
+      }
+
+      // 5g. Périodes de forte demande (settings permission required)
+      match /periodes_forte_demande/{uid} {
+        allow read: if isActiveMember(atelierId);
+        allow create, update: if canManageSettings(atelierId)
+          && isValidPeriodeForteDemande(request.resource.data, uid)
+          && (!isSoftDelete(request.resource.data) || canDelete(atelierId));
+        allow delete: if canDelete(atelierId);
+      }
+    }
+
+    // ===============================================================
+    // 6. Default Deny
+    // ===============================================================
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
