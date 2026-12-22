@@ -9,7 +9,6 @@ import '../../models/paiement.dart';
 import '../../providers.dart';
 import '../../services/documents_pdf.dart';
 import '../../services/photos.dart';
-import '../../services/recu.dart';
 import '../clients/client_detail_screen.dart';
 import '../mesures/tableau_mesures.dart';
 import '../modeles/modele_form_screen.dart';
@@ -103,12 +102,6 @@ class _Fiche extends ConsumerWidget {
     rafraichirCommandes(ref);
   }
 
-  Future<void> _envoyerRecu(BuildContext context, WidgetRef ref, List<Paiement> paiements) async {
-    final atelier = await ref.read(parametresProvider.future);
-    if (!context.mounted) return;
-    await _ouvrirWhatsapp(context, texteRecu(commande, paiements, atelier));
-  }
-
   Future<void> _whatsapp(BuildContext context, {required bool avecMontant}) async {
     final texte = commande.statut == StatutCommande.prete
         ? 'Bonjour ${commande.clientNom}, votre commande est prête. '
@@ -160,11 +153,16 @@ class _Fiche extends ConsumerWidget {
     if (choix == null || !context.mounted) return;
     try {
       final parametres = await ref.read(parametresRepositoryProvider).lire();
+      // Détail des versements, seulement pour qui voit l'argent.
+      final paiements = avecMontants
+          ? await ref.read(commandeRepositoryProvider).paiements(commande.id!)
+          : const <Paiement>[];
       if (choix == 'texte') {
         final texte = DocumentsPdf.texteRecuCommande(
           commande,
           parametres,
           afficherMontants: avecMontants,
+          paiements: paiements,
         );
         await DocumentsPdf.partagerTexte(
           texte: texte,
@@ -176,6 +174,7 @@ class _Fiche extends ConsumerWidget {
         commande: commande,
         parametres: parametres,
         afficherMontants: avecMontants,
+        paiements: paiements,
       );
       final nom = 'commande_${commande.id ?? 'nouvelle'}.pdf';
       if (choix == 'imprimer') {
@@ -467,18 +466,6 @@ class _Fiche extends ConsumerWidget {
                                 onPressed: () => _supprimerPaiement(context, ref, p),
                               )
                             : null,
-                      ),
-                    const SizedBox(height: 8),
-                    if (c.clientTelephone.isNotEmpty)
-                      OutlinedButton.icon(
-                        onPressed: () => _envoyerRecu(context, ref, paiements),
-                        icon: const Icon(Icons.receipt_long_outlined),
-                        label: const Text('Envoyer le reçu (WhatsApp)'),
-                      )
-                    else
-                      Text(
-                        'Pour envoyer un reçu, ajoutez le téléphone du client sur sa fiche.',
-                        style: theme.textTheme.bodySmall,
                       ),
                   ],
                 ],

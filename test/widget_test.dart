@@ -420,7 +420,6 @@ void main() {
     expect(find.text('Commande n° 1'), findsOneWidget);
     expect(find.text('Prix total'), findsNothing);
     expect(find.text('Encaisser un paiement'), findsNothing);
-    expect(find.textContaining('reçu'), findsNothing);
     await tester.tap(find.byType(PopupMenuButton<String>));
     await attendre(tester);
     expect(find.text('Modifier'), findsOneWidget);
@@ -467,8 +466,6 @@ void main() {
     expect(tester.takeException(), isNull);
     final ligne = find.textContaining('Mobile money · reçu par Administrateur');
     await tester.scrollUntilVisible(ligne, 100, scrollable: fiche);
-
-    await tester.scrollUntilVisible(find.text('Envoyer le reçu (WhatsApp)'), 100, scrollable: fiche);
 
     // Saisi par erreur : supprimé après confirmation.
     final corbeille = find.descendant(

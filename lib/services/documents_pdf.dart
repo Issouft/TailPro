@@ -12,6 +12,7 @@ import '../core/format.dart';
 import '../models/client.dart';
 import '../models/commande.dart';
 import '../models/mesure.dart';
+import '../models/paiement.dart';
 import '../models/parametres.dart';
 import 'finances.dart';
 import 'qr_commande.dart';
@@ -40,11 +41,37 @@ abstract final class DocumentsPdf {
       .replaceAll('Œ', 'OE')
       .replaceAll('…', '...');
 
-  /// Reçu texte prêt à être envoyé par WhatsApp ou SMS.
+  /// Nombre de paiements détaillés sur le reçu (page A5 unique) ; au-delà, les
+  /// plus anciens sont regroupés sur une ligne.
+  static const paiementsDetailles = 8;
+
+  /// Libellé d'un paiement sur le reçu : date et moyen.
+  static String libellePaiement(Paiement p) => p.moyen == MoyenPaiement.reprise
+      ? 'Versé avant l\'historique'
+      : '${formatDateCourte(p.date)} · ${p.moyen.libelle}';
+
+  /// Paiements à détailler, les plus anciens regroupés au-delà de [paiementsDetailles].
+  static List<(String, int)> _lignesPaiements(List<Paiement> paiements) {
+    if (paiements.length <= paiementsDetailles) {
+      return [for (final p in paiements) (libellePaiement(p), p.montant)];
+    }
+    final regroupes = paiements.length - paiementsDetailles + 1;
+    return [
+      (
+        '$regroupes premiers paiements',
+        paiements.take(regroupes).fold(0, (s, p) => s + p.montant),
+      ),
+      for (final p in paiements.skip(regroupes)) (libellePaiement(p), p.montant),
+    ];
+  }
+
+  /// Reçu texte prêt à être envoyé par WhatsApp ou SMS. Avec [paiements], le
+  /// détail des versements figure sous le prix total.
   static String texteRecuCommande(
     Commande commande,
     Parametres parametres, {
     required bool afficherMontants,
+    List<Paiement> paiements = const [],
   }) {
     final buf = StringBuffer()
       ..writeln('=== ${parametres.nomAtelier.toUpperCase()} ===');
@@ -75,7 +102,12 @@ abstract final class DocumentsPdf {
     if (afficherMontants) {
       buf
         ..writeln('--------------------------------')
-        ..writeln('Prix total : ${formatFcfa(commande.prixTotal)}')
+        ..writeln('Prix total : ${formatFcfa(commande.prixTotal)}');
+      if (paiements.isNotEmpty) buf.writeln('Paiements reçus :');
+      for (final (libelle, montant) in _lignesPaiements(paiements)) {
+        buf.writeln('- $libelle : ${formatFcfa(montant)}');
+      }
+      buf
         ..writeln('Déjà versé : ${formatFcfa(commande.avance)}')
         ..writeln('Reste à payer : ${formatFcfa(commande.reste < 0 ? 0 : commande.reste)}');
     }
@@ -90,11 +122,13 @@ abstract final class DocumentsPdf {
     return buf.toString();
   }
 
-  /// Génère le PDF du bon de commande / reçu client.
+  /// Génère le PDF du bon de commande / reçu client, avec le détail des
+  /// [paiements] quand les montants sont affichés.
   static Future<Uint8List> genererRecuCommande({
     required Commande commande,
     required Parametres parametres,
     required bool afficherMontants,
+    List<Paiement> paiements = const [],
   }) async {
     final pdf = pw.Document();
     final logo = await _chargerLogo(parametres.logo);
@@ -166,6 +200,19 @@ abstract final class DocumentsPdf {
                 child: pw.Column(
                   children: [
                     _ligneMontant('Prix total', formatFcfa(commande.prixTotal)),
+                    if (paiements.isNotEmpty) ...[
+                      pw.SizedBox(height: 4),
+                      pw.Align(
+                        alignment: pw.Alignment.centerLeft,
+                        child: pw.Text(
+                          nettoyer('Paiements reçus'),
+                          style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey700),
+                        ),
+                      ),
+                      for (final (libelle, montant) in _lignesPaiements(paiements))
+                        _ligneMontant('   $libelle', formatFcfa(montant), petit: true),
+                      pw.SizedBox(height: 4),
+                    ],
                     _ligneMontant('Déjà versé', formatFcfa(commande.avance)),
                     pw.Divider(color: _bleu, thickness: 0.6),
                     _ligneMontant(
@@ -720,6 +767,7 @@ abstract final class DocumentsPdf {
     String libelle,
     String valeur, {
     bool gras = false,
+    bool petit = false,
     PdfColor? couleur,
   }) =>
       pw.Padding(
@@ -730,7 +778,7 @@ abstract final class DocumentsPdf {
             pw.Text(
               nettoyer(libelle),
               style: pw.TextStyle(
-                fontSize: gras ? 11 : 10,
+                fontSize: gras ? 11 : (petit ? 9 : 10),
                 fontWeight: gras ? pw.FontWeight.bold : pw.FontWeight.normal,
                 color: couleur,
               ),
@@ -738,7 +786,7 @@ abstract final class DocumentsPdf {
             pw.Text(
               nettoyer(valeur),
               style: pw.TextStyle(
-                fontSize: gras ? 11 : 10,
+                fontSize: gras ? 11 : (petit ? 9 : 10),
                 fontWeight: gras ? pw.FontWeight.bold : pw.FontWeight.normal,
                 color: couleur,
               ),

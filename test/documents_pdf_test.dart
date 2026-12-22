@@ -2,9 +2,11 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
+import 'package:tail_pro/core/format.dart';
 import 'package:tail_pro/models/client.dart';
 import 'package:tail_pro/models/commande.dart';
 import 'package:tail_pro/models/mesure.dart';
+import 'package:tail_pro/models/paiement.dart';
 import 'package:tail_pro/models/parametres.dart';
 import 'package:tail_pro/services/documents_pdf.dart';
 import 'package:tail_pro/services/finances.dart';
@@ -44,11 +46,39 @@ void main() {
     expect(employe, isNot(contains('Reste à payer')));
   });
 
+  test('reçu : détail des paiements, les plus anciens regroupés au-delà de 8', () {
+    Paiement p(int montant, int jour, [MoyenPaiement moyen = MoyenPaiement.especes]) =>
+        Paiement(commandeId: 12, montant: montant, date: DateTime(2026, 12, jour), moyen: moyen);
+
+    final texte = DocumentsPdf.texteRecuCommande(commande, parametres,
+        afficherMontants: true,
+        paiements: [p(6000, 1, MoyenPaiement.reprise), p(4000, 11, MoyenPaiement.mobileMoney)]);
+    expect(texte, contains('Paiements reçus :'));
+    expect(texte, contains("- Versé avant l'historique : ${formatFcfa(6000)}"));
+    expect(texte, contains('- 11/12/2026 · Mobile money : ${formatFcfa(4000)}'));
+    expect(texte.indexOf('Prix total'), lessThan(texte.indexOf('Paiements reçus')));
+
+    final dix = [for (var j = 1; j <= 10; j++) p(1000, j)];
+    final long = DocumentsPdf.texteRecuCommande(commande, parametres,
+        afficherMontants: true, paiements: dix);
+    expect(long, contains('- 3 premiers paiements : ${formatFcfa(3000)}'));
+    expect('· Espèces'.allMatches(long), hasLength(7));
+
+    // Un employé ne voit ni montants ni paiements, même s'ils sont fournis.
+    final employe = DocumentsPdf.texteRecuCommande(commande, parametres,
+        afficherMontants: false, paiements: dix);
+    expect(employe, isNot(contains('Paiements reçus')));
+  });
+
   test('génère un PDF valide pour un reçu, une fiche de mesures et un bilan', () async {
     final recu = await DocumentsPdf.genererRecuCommande(
       commande: commande,
       parametres: parametres,
       afficherMontants: true,
+      paiements: [
+        for (var j = 1; j <= 12; j++)
+          Paiement(commandeId: 12, montant: 1000, date: DateTime(2026, 12, j)),
+      ],
     );
     expect(ascii.decode(recu.take(5).toList()), '%PDF-');
 
