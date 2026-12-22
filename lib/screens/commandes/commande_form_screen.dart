@@ -7,10 +7,12 @@ import '../../models/client.dart';
 import '../../models/commande.dart';
 import '../../models/mesure.dart';
 import '../../models/modele.dart';
+import '../../models/paiement.dart';
 import '../../providers.dart';
 import '../../services/date_livraison.dart';
 import '../../services/photos.dart';
 import '../mesures/saisie_mesures_screen.dart';
+import 'encaissement_dialog.dart';
 
 /// Création ou modification d'une commande. Renvoie l'id enregistré.
 ///
@@ -51,7 +53,12 @@ class _CommandeFormScreenState extends ConsumerState<CommandeFormScreen> {
   final _photosAjoutees = <String>[];
   bool _enregistree = false;
   late final _prix = TextEditingController(text: _c == null ? '' : '${_c.prixTotal}');
-  late final _avance = TextEditingController(text: _c == null ? '' : '${_c.avance}');
+
+  /// Avance d'une nouvelle commande ; ensuite, les paiements se gèrent sur la fiche.
+  final _avance = TextEditingController();
+  MoyenPaiement _moyenAvance = MoyenPaiement.especes;
+  int get _verse => _c?.avance ?? lireMontant(_avance.text) ?? 0;
+
   late final _note = TextEditingController(text: _c?.note);
 
   /// Le prix suit les modèles choisis tant que le couturier ne l'a pas saisi.
@@ -193,9 +200,10 @@ class _CommandeFormScreenState extends ConsumerState<CommandeFormScreen> {
 
   Future<void> _enregistrer(DateTime dateLivraison) async {
     final prix = lireMontant(_prix.text) ?? 0;
-    final avance = lireMontant(_avance.text) ?? 0;
-    if (prix > 0 && avance > prix) {
-      _message('L\'avance dépasse le prix total.');
+    if (prix > 0 && _verse > prix) {
+      _message(_c == null
+          ? 'L\'avance dépasse le prix total.'
+          : 'Le client a déjà versé ${formatFcfa(_verse)}, plus que ce prix.');
       return;
     }
     setState(() => _enCours = true);
@@ -207,7 +215,7 @@ class _CommandeFormScreenState extends ConsumerState<CommandeFormScreen> {
       tissus: [for (final t in _tissus) t.valeur],
       quantite: _quantite,
       prixTotal: prix,
-      avance: avance,
+      avance: _verse,
       statut: _c?.statut ?? StatutCommande.enCours,
       dateRdv: dateLivraison,
       dateRdvManuelle: _dateManuelle != null,
@@ -215,7 +223,11 @@ class _CommandeFormScreenState extends ConsumerState<CommandeFormScreen> {
       modeleIds: _modeleIds.toList(),
       photosModele: _photosModele,
     );
-    final id = await ref.read(commandeRepositoryProvider).enregistrer(commande);
+    final id = await ref.read(commandeRepositoryProvider).enregistrer(
+          commande,
+          moyen: _moyenAvance,
+          encaissePar: ref.read(sessionProvider)?.nom ?? '',
+        );
     _enregistree = true;
     // Photos retirées ou remplacées : fichiers supprimés.
     final gardees = commande.toutesLesPhotos.toSet();
@@ -481,26 +493,38 @@ class _CommandeFormScreenState extends ConsumerState<CommandeFormScreen> {
                   onChanged: (_) => setState(() => _prixModifie = true),
                 ),
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: TextField(
-                  controller: _avance,
-                  decoration: InputDecoration(
-                    labelText: _c == null ? 'Avance' : 'Déjà versé',
-                    suffixText: 'FCFA',
+              if (_c == null) ...[
+                const SizedBox(width: 12),
+                Expanded(
+                  child: TextField(
+                    controller: _avance,
+                    decoration: const InputDecoration(labelText: 'Avance', suffixText: 'FCFA'),
+                    keyboardType: TextInputType.number,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    onChanged: (_) => setState(() {}),
                   ),
-                  keyboardType: TextInputType.number,
-                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                  onChanged: (_) => setState(() {}),
                 ),
-              ),
+              ],
             ],
           ),
+          if (admin && _c == null && _verse > 0)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: ChoixMoyenPaiement(
+                moyen: _moyenAvance,
+                onChange: (m) => setState(() => _moyenAvance = m),
+              ),
+            ),
+          if (admin && _c != null && _verse > 0)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text('Déjà versé : ${formatFcfa(_verse)} (détail sur la fiche de la commande)'),
+            ),
           if (admin && (lireMontant(_prix.text) ?? 0) > 0)
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: Text(
-                'Reste à payer : ${formatFcfa((lireMontant(_prix.text) ?? 0) - (lireMontant(_avance.text) ?? 0))}',
+                'Reste à payer : ${formatFcfa((lireMontant(_prix.text) ?? 0) - _verse)}',
                 style: theme.textTheme.titleSmall,
               ),
             ),

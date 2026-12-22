@@ -375,7 +375,7 @@ void main() {
       await comptes.definirPin((await comptes.liste()).single.id!, '1234');
       await comptes.ajouter(nom: 'Moussa', role: Utilisateur.roleEmploye, pin: '5678');
       final clientId = await ClientRepository(b.db)
-          .enregistrer(Client(nom: 'KABORE', prenom: 'Fati', creeLe: DateTime(2026, 1, 1)));
+          .enregistrer(Client(nom: 'KABORE', prenom: 'Fati', telephone: '70123456', creeLe: DateTime(2026, 1, 1)));
       await CommandeRepository(b.db).enregistrer(Commande(
         clientId: clientId,
         dateCommande: DateTime.now(),
@@ -419,6 +419,7 @@ void main() {
     expect(find.text('Commande n° 1'), findsOneWidget);
     expect(find.text('Prix total'), findsNothing);
     expect(find.text('Encaisser un paiement'), findsNothing);
+    expect(find.textContaining('reçu'), findsNothing);
     await tester.tap(find.byType(PopupMenuButton<String>));
     await attendre(tester);
     expect(find.text('Modifier'), findsOneWidget);
@@ -440,6 +441,46 @@ void main() {
     await taper('1234');
     expect(find.byTooltip('Paramètres'), findsOneWidget);
     expect(find.textContaining('Reste'), findsOneWidget);
+
+    // Encaisser une partie en mobile money : visible dans l'historique.
+    await tester.tap(find.text('Fati KABORE'));
+    await attendre(tester);
+    final fiche = find.byType(Scrollable).last;
+    await tester.scrollUntilVisible(find.text('Paiements reçus'), 200, scrollable: fiche);
+    await tester.ensureVisible(find.text('Encaisser un paiement'));
+    await attendre(tester);
+    await tester.tap(find.text('Encaisser un paiement'));
+    await attendre(tester);
+    final montant = find.widgetWithText(TextField, 'Montant');
+    await tester.enterText(montant, '99000');
+    await tester.tap(find.text('Encaisser'));
+    await attendre(tester);
+    expect(find.textContaining('Reste à payer : '), findsOneWidget); // trop : refusé
+    await tester.enterText(montant, '4000');
+    await tester.tap(find.text('Mobile money'));
+    await tester.pump();
+    await tester.tap(find.text('Encaisser'));
+    await attendre(tester);
+    expect(tester.takeException(), isNull);
+    final ligne = find.textContaining('Mobile money · reçu par Administrateur');
+    await tester.scrollUntilVisible(ligne, 100, scrollable: fiche);
+
+    await tester.scrollUntilVisible(find.text('Envoyer le reçu (WhatsApp)'), 100, scrollable: fiche);
+
+    // Saisi par erreur : supprimé après confirmation.
+    final corbeille = find.descendant(
+        of: find.byKey(const ValueKey('paiement-2')), matching: find.byType(IconButton));
+    await tester.ensureVisible(corbeille);
+    await attendre(tester);
+    await tester.tap(corbeille);
+    await attendre(tester);
+    await tester.tap(find.text('Supprimer'));
+    await attendre(tester);
+    expect(ligne, findsNothing);
+    expect(
+      (await tester.runAsync(() => CommandeRepository(base.db).parId(1)))!.reste,
+      10000,
+    );
 
     await tester.runAsync(base.close);
   });

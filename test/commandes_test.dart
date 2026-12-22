@@ -4,6 +4,7 @@ import 'package:tail_pro/core/database.dart';
 import 'package:tail_pro/models/client.dart';
 import 'package:tail_pro/models/commande.dart';
 import 'package:tail_pro/models/modele.dart';
+import 'package:tail_pro/models/paiement.dart';
 import 'package:tail_pro/models/rendez_vous.dart';
 import 'package:tail_pro/repositories/client_repository.dart';
 import 'package:tail_pro/repositories/commande_repository.dart';
@@ -68,8 +69,67 @@ void main() {
     expect(c.reste, 15000);
     expect(c.dateRdv, DateTime(2026, 12, 10));
 
-    await commandes.encaisser(id, 15000);
+    await commandes.encaisser(
+        Paiement(commandeId: id, montant: 15000, date: DateTime(2026, 12, 9)));
     expect((await commandes.parId(id))!.solde, isTrue);
+  });
+
+  test('paiements : historique, correction, et commande modifiée sans y toucher', () async {
+    final id = await commandes.enregistrer(
+      commande(DateTime(2026, 12, 10), prix: 20000, avance: 5000),
+      moyen: MoyenPaiement.mobileMoney,
+      encaissePar: 'Awa',
+    );
+    final second = await commandes.encaisser(Paiement(
+        commandeId: id, montant: 7000, date: DateTime(2026, 12, 9), encaissePar: 'Issa'));
+    final liste = await commandes.paiements(id);
+    expect(liste.map((p) => (p.montant, p.moyen, p.encaissePar)), [
+      (5000, MoyenPaiement.mobileMoney, 'Awa'),
+      (7000, MoyenPaiement.especes, 'Issa'),
+    ]);
+    expect(liste.first.date, DateTime(2026, 12, 3, 10, 30));
+
+    await commandes.enregistrer((await commandes.parId(id))!); // simple modification
+    expect((await commandes.parId(id))!.avance, 12000);
+
+    await commandes.supprimerPaiement(second);
+    expect((await commandes.parId(id))!.reste, 15000);
+
+    await commandes.supprimer(id);
+    expect(await base.db.query('paiements'), isEmpty);
+    final traces = await base.db.query('suppressions', where: "table_nom = 'paiements'");
+    expect(traces, hasLength(2));
+  });
+
+  test('migration v8 → v9 : le total déjà versé devient un paiement', () async {
+    final chemin = '${await databaseFactoryFfi.getDatabasesPath()}/migration_v9_test.db';
+    await databaseFactoryFfi.deleteDatabase(chemin);
+    final v8 = await databaseFactoryFfi.openDatabase(chemin,
+        options: OpenDatabaseOptions(
+          version: 8,
+          onCreate: (db, _) async {
+            await db.execute('CREATE TABLE suppressions (id INTEGER PRIMARY KEY, '
+                'table_nom TEXT, uid TEXT, le INTEGER)');
+            await db.execute('CREATE TABLE commandes (id INTEGER PRIMARY KEY, uid TEXT, '
+                'date_commande TEXT NOT NULL, avance INTEGER NOT NULL DEFAULT 0)');
+            await db.insert('commandes',
+                {'id': 1, 'uid': 'abc', 'date_commande': '2026-12-01T00:00:00.000', 'avance': 5000});
+            await db.insert('commandes',
+                {'id': 2, 'uid': 'def', 'date_commande': '2026-12-02T00:00:00.000'});
+          },
+        ));
+    await v8.close();
+
+    final v9 = await AppDatabase.open(factory: databaseFactoryFfi, path: chemin);
+    final p = (await v9.db.query('paiements')).single; // rien pour la commande sans avance
+    expect([p['commande_id'], p['montant'], p['moyen'], p['uid'], p['envoye']],
+        [1, 5000, 'reprise', 'reprise-abc', 0]);
+    expect(p['maj'] as int, greaterThan(0));
+    // Les paiements suivants sont suivis comme les autres fiches.
+    await v9.db.insert('paiements', {'commande_id': 2, 'montant': 100, 'date': '2026-12-03'});
+    expect((await v9.db.query('paiements', where: 'commande_id = 2')).single['uid'], isNotNull);
+    await v9.close();
+    await databaseFactoryFfi.deleteDatabase(chemin);
   });
 
   test('commande avec photos du modèle, sans modèle du catalogue', () async {
@@ -230,7 +290,7 @@ void main() {
     expect(liste.single.clientNom, 'Awa OUEDRAOGO');
   });
 
-  test('migration v1 → v8 : colonnes ajoutées, données conservées', () async {
+  test('migration v1 → v9 : colonnes ajoutées, données conservées', () async {
     final chemin = '${await databaseFactoryFfi.getDatabasesPath()}/migration_test.db';
     await databaseFactoryFfi.deleteDatabase(chemin);
     // Base v1 minimale (tables touchées par la migration).

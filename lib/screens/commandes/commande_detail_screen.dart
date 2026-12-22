@@ -4,13 +4,15 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/format.dart';
 import '../../models/commande.dart';
+import '../../models/paiement.dart';
 import '../../providers.dart';
 import '../../services/photos.dart';
+import '../../services/recu.dart';
 import '../clients/client_detail_screen.dart';
 import '../mesures/tableau_mesures.dart';
 import '../modeles/modele_form_screen.dart';
-import '../saisie_texte_dialog.dart';
 import 'commande_form_screen.dart';
+import 'encaissement_dialog.dart';
 
 class CommandeDetailScreen extends ConsumerWidget {
   const CommandeDetailScreen({super.key, required this.commandeId});
@@ -48,32 +50,60 @@ class _Fiche extends ConsumerWidget {
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Annuler')),
             TextButton(onPressed: () => Navigator.pop(ctx, 'credit'), child: const Text('Livrer sans payer')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, 'solde'), child: const Text('Encaissé')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, 'solde'), child: const Text('Encaisser')),
           ],
         ),
       );
-      if (choix == null) return;
-      if (choix == 'solde') await repo.encaisser(commande.id!, commande.reste);
+      if (choix == null || !context.mounted) return;
+      // Paiement abandonné : la commande n'est pas livrée non plus.
+      if (choix == 'solde' && !await _encaisser(context, ref)) return;
     }
     await repo.changerStatut(commande.id!, statut);
     rafraichirCommandes(ref);
   }
 
-  Future<void> _encaisser(BuildContext context, WidgetRef ref) async {
-    final texte = await saisirTexte(
-      context,
-      titre: 'Encaisser un paiement',
-      libelle: 'Montant',
-      initial: commande.reste > 0 ? '${commande.reste}' : '',
-      boutonOk: 'Encaisser',
-      suffixe: 'FCFA',
-      nombre: true,
-    );
-    if (texte == null) return;
-    final montant = lireMontant(texte);
-    if (montant == null || montant <= 0) return;
-    await ref.read(commandeRepositoryProvider).encaisser(commande.id!, montant);
+  /// Renvoie vrai si un paiement a été enregistré.
+  Future<bool> _encaisser(BuildContext context, WidgetRef ref) async {
+    final repo = ref.read(commandeRepositoryProvider);
+    final par = ref.read(sessionProvider)?.nom ?? '';
+    final e = await saisirEncaissement(context, reste: commande.reste);
+    if (e == null) return false;
+    await repo.encaisser(Paiement(
+      commandeId: commande.id!,
+      montant: e.montant,
+      date: e.date,
+      moyen: e.moyen,
+      encaissePar: par,
+    ));
     rafraichirCommandes(ref);
+    return true;
+  }
+
+  Future<void> _supprimerPaiement(BuildContext context, WidgetRef ref, Paiement p) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Supprimer ce paiement ?'),
+        content: Text('${formatFcfa(p.montant)} seront de nouveau à payer par le client.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Garder')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Theme.of(ctx).colorScheme.error),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Supprimer'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await ref.read(commandeRepositoryProvider).supprimerPaiement(p.id!);
+    rafraichirCommandes(ref);
+  }
+
+  Future<void> _envoyerRecu(BuildContext context, WidgetRef ref, List<Paiement> paiements) async {
+    final atelier = await ref.read(parametresProvider.future);
+    if (!context.mounted) return;
+    await _ouvrirWhatsapp(context, texteRecu(commande, paiements, atelier));
   }
 
   Future<void> _whatsapp(BuildContext context, {required bool avecMontant}) async {
@@ -83,6 +113,11 @@ class _Fiche extends ConsumerWidget {
             'À bientôt !'
         : 'Bonjour ${commande.clientNom}, votre commande sera prête le '
             '${formatDate(commande.dateRdv)}.';
+    await _ouvrirWhatsapp(context, texte);
+  }
+
+  /// Ouvre la conversation du client avec ce message, prêt à envoyer.
+  Future<void> _ouvrirWhatsapp(BuildContext context, String texte) async {
     final uri = Uri.parse('https://wa.me/${telephoneInternational(commande.clientTelephone)}'
         '?text=${Uri.encodeComponent(texte)}');
     if (!await launchUrl(uri, mode: LaunchMode.externalApplication) && context.mounted) {
@@ -143,6 +178,9 @@ class _Fiche extends ConsumerWidget {
     final retard = c.enRetard(DateTime.now());
     final suivant = c.statut.suivant;
     final admin = ref.watch(estAdminProvider);
+    final paiements = admin
+        ? ref.watch(paiementsProvider(c.id!)).value ?? const <Paiement>[]
+        : const <Paiement>[];
 
     return Scaffold(
       appBar: AppBar(
@@ -245,6 +283,41 @@ class _Fiche extends ConsumerWidget {
                       icon: const Icon(Icons.payments_outlined),
                       label: const Text('Encaisser un paiement'),
                     ),
+                  ],
+                  if (paiements.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Text('Paiements reçus', style: theme.textTheme.titleSmall),
+                    for (final p in paiements)
+                      ListTile(
+                        key: ValueKey('paiement-${p.id}'),
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        title: Text(formatFcfa(p.montant), style: theme.textTheme.bodyLarge),
+                        subtitle: Text(p.moyen == MoyenPaiement.reprise
+                            ? 'Total versé avant l\'historique des paiements'
+                            : [
+                                formatDateCourte(p.date),
+                                p.moyen.libelle,
+                                if (p.encaissePar.isNotEmpty) 'reçu par ${p.encaissePar}',
+                              ].join(' · ')),
+                        trailing: IconButton(
+                          tooltip: 'Supprimer ce paiement',
+                          icon: const Icon(Icons.delete_outline),
+                          onPressed: () => _supprimerPaiement(context, ref, p),
+                        ),
+                      ),
+                    const SizedBox(height: 8),
+                    if (c.clientTelephone.isNotEmpty)
+                      OutlinedButton.icon(
+                        onPressed: () => _envoyerRecu(context, ref, paiements),
+                        icon: const Icon(Icons.receipt_long_outlined),
+                        label: const Text('Envoyer le reçu (WhatsApp)'),
+                      )
+                    else
+                      Text(
+                        'Pour envoyer un reçu, ajoutez le téléphone du client sur sa fiche.',
+                        style: theme.textTheme.bodySmall,
+                      ),
                   ],
                 ],
               ),

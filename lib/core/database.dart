@@ -20,7 +20,9 @@ class AppDatabase {
   ///      et délai avant verrouillage (`parametres.verrou_minutes`).
   /// v8 : préparation de la synchronisation en ligne — identifiant unique (`uid`),
   ///      date de modification (`maj`), indicateur `envoye` et table `suppressions`.
-  static const int version = 8;
+  /// v9 : historique des paiements (table `paiements`). La colonne commandes.avance
+  ///      reste dans les bases mises à jour mais n'est plus lue.
+  static const int version = 9;
 
   /// Tables partagées entre les téléphones de l'atelier. Les tables de liaison
   /// (`valeurs_mesure`, `commande_modeles`) voyagent avec leur fiche parente.
@@ -30,6 +32,7 @@ class AppDatabase {
     'prises_mesure',
     'modeles',
     'commandes',
+    'paiements',
     'rendez_vous',
     'periodes_forte_demande',
   ];
@@ -100,6 +103,13 @@ class AppDatabase {
           if (ancienne < 8) {
             await _preparerSynchro(db);
           }
+          if (ancienne < 9) {
+            await db.execute(_tablePaiements);
+            await db.execute(_indexPaiements);
+            await _ajouterColonnesSuivi(db, 'paiements');
+            await _suivreModifications(db, 'paiements');
+            await _reprendreAvances(db);
+          }
         },
       ),
     );
@@ -131,6 +141,19 @@ class AppDatabase {
         pin TEXT,
         secours TEXT
       )''';
+
+  /// v9 : un versement par ligne ; le total versé d'une commande en est la somme.
+  static const _tablePaiements = '''
+      CREATE TABLE paiements (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        commande_id INTEGER NOT NULL REFERENCES commandes(id) ON DELETE CASCADE,
+        montant INTEGER NOT NULL,
+        date TEXT NOT NULL,
+        moyen TEXT NOT NULL DEFAULT 'especes',
+        encaisse_par TEXT NOT NULL DEFAULT ''
+      )''';
+  static const _indexPaiements =
+      'CREATE INDEX idx_paiements_commande ON paiements(commande_id, date)';
 
   static Future<bool> _tableExiste(Database db, String nom) async => (await db.query(
         'sqlite_master',
@@ -166,9 +189,7 @@ class AppDatabase {
     ];
 
     for (final t in tables) {
-      await db.execute('ALTER TABLE $t ADD COLUMN uid TEXT');
-      await db.execute('ALTER TABLE $t ADD COLUMN maj INTEGER NOT NULL DEFAULT 0');
-      await db.execute('ALTER TABLE $t ADD COLUMN envoye INTEGER NOT NULL DEFAULT 0');
+      await _ajouterColonnesSuivi(db, t);
       await db.execute(
           'UPDATE $t SET uid = lower(hex(randomblob(16))), maj = $_maintenant WHERE uid IS NULL');
     }
@@ -181,24 +202,7 @@ class AppDatabase {
     }
 
     for (final t in tables) {
-      await db.execute('CREATE UNIQUE INDEX idx_${t}_uid ON $t(uid)');
-      await db.execute('''
-        CREATE TRIGGER sync_${t}_ajout AFTER INSERT ON $t WHEN NEW.uid IS NULL
-        BEGIN
-          UPDATE $t SET uid = lower(hex(randomblob(16))), maj = $_maintenant, envoye = 0
-          WHERE rowid = NEW.rowid;
-        END''');
-      await db.execute('''
-        CREATE TRIGGER sync_${t}_modif AFTER UPDATE ON $t
-        WHEN NEW.maj IS OLD.maj AND NEW.envoye IS OLD.envoye
-        BEGIN
-          UPDATE $t SET maj = $_maintenant, envoye = 0 WHERE rowid = NEW.rowid;
-        END''');
-      await db.execute('''
-        CREATE TRIGGER sync_${t}_suppr AFTER DELETE ON $t WHEN OLD.uid IS NOT NULL
-        BEGIN
-          INSERT INTO suppressions (table_nom, uid, le) VALUES ('$t', OLD.uid, $_maintenant);
-        END''');
+      await _suivreModifications(db, t);
     }
 
     for (final MapEntry(key: lien, value: (parent, cle)) in _liaisons.entries) {
@@ -211,6 +215,48 @@ class AppDatabase {
           END''');
       }
     }
+  }
+
+  static Future<void> _ajouterColonnesSuivi(Database db, String t) async {
+    await db.execute('ALTER TABLE $t ADD COLUMN uid TEXT');
+    await db.execute('ALTER TABLE $t ADD COLUMN maj INTEGER NOT NULL DEFAULT 0');
+    await db.execute('ALTER TABLE $t ADD COLUMN envoye INTEGER NOT NULL DEFAULT 0');
+  }
+
+  /// Déclencheurs de suivi d'une table (toutes ses fiches ont déjà un uid).
+  static Future<void> _suivreModifications(Database db, String t) async {
+    await db.execute('CREATE UNIQUE INDEX idx_${t}_uid ON $t(uid)');
+    await db.execute('''
+      CREATE TRIGGER sync_${t}_ajout AFTER INSERT ON $t WHEN NEW.uid IS NULL
+      BEGIN
+        UPDATE $t SET uid = lower(hex(randomblob(16))), maj = $_maintenant, envoye = 0
+        WHERE rowid = NEW.rowid;
+      END''');
+    await db.execute('''
+      CREATE TRIGGER sync_${t}_modif AFTER UPDATE ON $t
+      WHEN NEW.maj IS OLD.maj AND NEW.envoye IS OLD.envoye
+      BEGIN
+        UPDATE $t SET maj = $_maintenant, envoye = 0 WHERE rowid = NEW.rowid;
+      END''');
+    await db.execute('''
+      CREATE TRIGGER sync_${t}_suppr AFTER DELETE ON $t WHEN OLD.uid IS NOT NULL
+      BEGIN
+        INSERT INTO suppressions (table_nom, uid, le) VALUES ('$t', OLD.uid, $_maintenant);
+      END''');
+  }
+
+  /// v9 : le total déjà versé de chaque commande devient son premier paiement.
+  /// Son uid est tiré de celui de la commande : deux téléphones partis de la même
+  /// sauvegarde auront le même paiement, et non deux à additionner.
+  static Future<void> _reprendreAvances(Database db) async {
+    final colonnes = (await db.rawQuery('PRAGMA table_info(commandes)'))
+        .map((c) => c['name'] as String)
+        .toSet();
+    if (!colonnes.containsAll(['avance', 'date_commande'])) return;
+    await db.execute('''
+      INSERT INTO paiements (commande_id, montant, date, moyen, uid, maj)
+      SELECT id, avance, date_commande, 'reprise', 'reprise-' || uid, $_maintenant
+      FROM commandes WHERE avance <> 0''');
   }
 
   /// v4 : le tissu unique de chaque commande devient le premier de sa liste.
@@ -309,7 +355,6 @@ class AppDatabase {
         tissus TEXT NOT NULL DEFAULT '[]',
         quantite INTEGER NOT NULL DEFAULT 1,
         prix_total INTEGER NOT NULL DEFAULT 0,
-        avance INTEGER NOT NULL DEFAULT 0,
         statut TEXT NOT NULL DEFAULT 'en_cours',
         date_rdv TEXT NOT NULL,
         date_rdv_manuelle INTEGER NOT NULL DEFAULT 0,
@@ -318,6 +363,9 @@ class AppDatabase {
       )''');
     batch.execute('CREATE INDEX idx_commandes_rdv ON commandes(date_rdv, statut)');
     batch.execute('CREATE INDEX idx_commandes_client ON commandes(client_id)');
+
+    batch.execute(_tablePaiements);
+    batch.execute(_indexPaiements);
 
     batch.execute('''
       CREATE TABLE commande_modeles (

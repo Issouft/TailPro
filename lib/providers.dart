@@ -8,6 +8,7 @@ import 'models/client.dart';
 import 'models/commande.dart';
 import 'models/mesure.dart';
 import 'models/modele.dart';
+import 'models/paiement.dart';
 import 'models/parametres.dart';
 import 'models/rendez_vous.dart';
 import 'models/suivi_client.dart';
@@ -190,6 +191,11 @@ final commandeProvider = FutureProvider.family<Commande?, int>(
   (ref, id) => ref.watch(commandeRepositoryProvider).parId(id),
 );
 
+/// Historique des paiements d'une commande.
+final paiementsProvider = FutureProvider.family<List<Paiement>, int>(
+  (ref, commandeId) => ref.watch(commandeRepositoryProvider).paiements(commandeId),
+);
+
 final commandesClientProvider = FutureProvider.family<List<Commande>, int>(
   (ref, clientId) => ref.watch(commandeRepositoryProvider).parClient(clientId),
 );
@@ -251,6 +257,7 @@ final agendaProvider = FutureProvider.family<List<JourneeAgenda>, int>((ref, nbJ
 /// À appeler après toute écriture sur un client ou ses mesures.
 void rafraichirClients(WidgetRef ref, [int? clientId]) {
   ref.invalidate(clientsProvider);
+  ref.invalidate(commandeProvider); // la fiche commande affiche son nom et son téléphone
   if (clientId != null) {
     ref.invalidate(clientProvider(clientId));
     ref.invalidate(historiqueMesuresProvider(clientId));
@@ -262,6 +269,7 @@ void rafraichirClients(WidgetRef ref, [int? clientId]) {
 void rafraichirCommandes(WidgetRef ref) {
   ref.invalidate(commandesProvider);
   ref.invalidate(commandeProvider);
+  ref.invalidate(paiementsProvider);
   ref.invalidate(commandesClientProvider);
   ref.invalidate(suiviClientsProvider);
   ref.invalidate(activiteProvider);

@@ -2,6 +2,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../core/format.dart';
 import '../models/commande.dart';
+import '../models/paiement.dart';
 import '../models/suivi_client.dart';
 
 /// Filtres de la liste des commandes.
@@ -24,6 +25,8 @@ class CommandeRepository {
 
   static const _select = '''
     SELECT c.*, (cl.prenom || ' ' || cl.nom) AS client_nom, cl.telephone AS client_tel,
+      (SELECT COALESCE(SUM(p.montant), 0) FROM paiements p
+         WHERE p.commande_id = c.id) AS total_verse,
       (SELECT GROUP_CONCAT(m.nom, ', ') FROM commande_modeles cm
          JOIN modeles m ON m.id = cm.modele_id WHERE cm.commande_id = c.id) AS modeles_noms
     FROM commandes c JOIN clients cl ON cl.id = c.client_id''';
@@ -75,10 +78,25 @@ class CommandeRepository {
         'c.date_rdv, c.id',
       );
 
-  Future<int> enregistrer(Commande c) => _db.transaction((txn) async {
+  /// À la création, l'avance devient le premier paiement ([moyen], [encaissePar]).
+  /// Une modification ne touche jamais aux paiements.
+  Future<int> enregistrer(
+    Commande c, {
+    MoyenPaiement moyen = MoyenPaiement.especes,
+    String encaissePar = '',
+  }) => _db.transaction((txn) async {
         int id;
         if (c.id == null) {
           id = await txn.insert('commandes', c.toMap());
+          if (c.avance > 0) {
+            await txn.insert('paiements', Paiement(
+              commandeId: id,
+              montant: c.avance,
+              date: c.dateCommande,
+              moyen: moyen,
+              encaissePar: encaissePar,
+            ).toMap());
+          }
         } else {
           id = c.id!;
           await txn.update('commandes', c.toMap(), where: 'id = ?', whereArgs: [id]);
@@ -117,9 +135,18 @@ class CommandeRepository {
       'commandes', {'statut': statut.code},
       where: 'id = ?', whereArgs: [id]);
 
-  /// Ajoute un paiement à la somme déjà versée.
-  Future<void> encaisser(int id, int montant) => _db.rawUpdate(
-      'UPDATE commandes SET avance = avance + ? WHERE id = ?', [montant, id]);
+  Future<int> encaisser(Paiement p) => _db.insert('paiements', p.toMap());
+
+  /// Paiements d'une commande, du plus ancien au plus récent.
+  Future<List<Paiement>> paiements(int commandeId) async => [
+        for (final r in await _db.query('paiements',
+            where: 'commande_id = ?', whereArgs: [commandeId], orderBy: 'date, id'))
+          Paiement.fromMap(r),
+      ];
+
+  /// Retire un paiement saisi par erreur.
+  Future<void> supprimerPaiement(int id) =>
+      _db.delete('paiements', where: 'id = ?', whereArgs: [id]);
 
   Future<void> supprimer(int id) => _db.delete('commandes', where: 'id = ?', whereArgs: [id]);
 }

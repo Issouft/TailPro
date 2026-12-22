@@ -109,7 +109,8 @@ class Commande {
   final int quantite;
   final int prixTotal;
 
-  /// Somme déjà versée (avance + paiements suivants).
+  /// Somme déjà versée : total des paiements (table `paiements`). À la création,
+  /// c'est l'avance, enregistrée comme premier paiement ; ignorée ensuite.
   final int avance;
   final StatutCommande statut;
 
@@ -147,7 +148,7 @@ class Commande {
         tissus: Tissu.listeDepuisJson(m['tissus'] as String?),
         quantite: m['quantite'] as int,
         prixTotal: m['prix_total'] as int,
-        avance: m['avance'] as int,
+        avance: (m['total_verse'] as int?) ?? 0,
         statut: StatutCommande.depuisCode(m['statut'] as String),
         dateRdv: DateTime.parse(m['date_rdv'] as String),
         dateRdvManuelle: (m['date_rdv_manuelle'] as int) == 1,
@@ -167,7 +168,6 @@ class Commande {
         'tissus': Tissu.listeVersJson(tissus),
         'quantite': quantite,
         'prix_total': prixTotal,
-        'avance': avance,
         'statut': statut.code,
         'date_rdv': isoJour(dateRdv),
         'date_rdv_manuelle': dateRdvManuelle ? 1 : 0,
