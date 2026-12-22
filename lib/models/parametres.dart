@@ -1,4 +1,6 @@
 import '../core/format.dart';
+import '../core/theme/app_theme.dart';
+import '../core/theme/background_pattern.dart';
 
 class PeriodeForteDemande {
   const PeriodeForteDemande({
@@ -44,6 +46,9 @@ class Parametres {
     this.notifHeure = 7 * 60 + 30,
     this.notifRdvMinutes = 60,
     this.verrouMinutes = 5,
+    this.biometrieActive = true,
+    this.themeId = 'daylight_light',
+    this.motifId = 'faso_diamonds',
   });
 
   final String nomAtelier;
@@ -73,6 +78,18 @@ class Parametres {
   /// des utilisateurs (ParametresRepository.enregistrerVerrou), hors de [toMap].
   final int verrouMinutes;
 
+  /// Déverrouillage biométrique (empreinte / visage), réglé dans l'écran
+  /// des utilisateurs (`ParametresRepository.enregistrerBiometrie`), hors de [toMap].
+  final bool biometrieActive;
+
+  /// Thème et motif d'arrière-plan, enregistrés en direct via
+  /// `ParametresRepository.enregistrerApparence`, hors de [toMap].
+  final String themeId;
+  final String motifId;
+
+  AppThemePreset get themePreset => AppThemePreset.fromId(themeId);
+  AppBackgroundPattern get motif => AppBackgroundPattern.fromId(motifId);
+
   factory Parametres.fromMap(Map<String, Object?> m) => Parametres(
         nomAtelier: m['nom_atelier'] as String,
         logo: m['logo'] as String?,
@@ -95,6 +112,9 @@ class Parametres {
         notifHeure: (m['notif_heure'] as int?) ?? 7 * 60 + 30,
         notifRdvMinutes: (m['notif_rdv_minutes'] as int?) ?? 60,
         verrouMinutes: (m['verrou_minutes'] as int?) ?? 5,
+        biometrieActive: ((m['biometrie_active'] as int?) ?? 1) == 1,
+        themeId: (m['theme_id'] as String?) ?? 'daylight_light',
+        motifId: (m['motif_id'] as String?) ?? 'faso_diamonds',
       );
 
   Parametres copyWith({
@@ -103,16 +123,19 @@ class Parametres {
     int? notifRdvMinutes,
     String? nomAtelier,
     String? logo,
+    bool sansLogo = false,
     String? telephone,
     Set<int>? joursTravailles,
     Set<DateTime>? joursFeries,
     int? capaciteJour,
     int? delaiDefaut,
     int? joursParPieceSupp,
+    String? themeId,
+    String? motifId,
   }) =>
       Parametres(
         nomAtelier: nomAtelier ?? this.nomAtelier,
-        logo: logo ?? this.logo,
+        logo: sansLogo ? null : (logo ?? this.logo),
         telephone: telephone ?? this.telephone,
         joursTravailles: joursTravailles ?? this.joursTravailles,
         joursFeries: joursFeries ?? this.joursFeries,
@@ -124,6 +147,9 @@ class Parametres {
         notifHeure: notifHeure ?? this.notifHeure,
         notifRdvMinutes: notifRdvMinutes ?? this.notifRdvMinutes,
         verrouMinutes: verrouMinutes,
+        biometrieActive: biometrieActive,
+        themeId: themeId ?? this.themeId,
+        motifId: motifId ?? this.motifId,
       );
 
   Map<String, Object?> toMap() => {

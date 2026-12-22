@@ -6,25 +6,33 @@ import 'core/database.dart';
 import 'core/format.dart';
 import 'models/client.dart';
 import 'models/commande.dart';
+import 'models/invitation_atelier.dart';
+import 'models/membre_atelier.dart';
 import 'models/mesure.dart';
 import 'models/modele.dart';
 import 'models/paiement.dart';
 import 'models/parametres.dart';
+import 'models/permissions.dart';
 import 'models/rendez_vous.dart';
 import 'models/suivi_client.dart';
 import 'models/utilisateur.dart';
 import 'repositories/client_repository.dart';
 import 'repositories/commande_repository.dart';
+import 'repositories/etat_synchro_repository.dart';
 import 'repositories/mesure_repository.dart';
 import 'repositories/modele_repository.dart';
 import 'repositories/parametres_repository.dart';
 import 'repositories/rdv_repository.dart';
 import 'repositories/utilisateur_repository.dart';
-import 'services/atelier_en_ligne.dart';
-import 'services/atelier_firebase.dart';
+import 'services/atelier_service.dart';
+import 'services/auth_service.dart';
+import 'services/biometrie.dart';
 import 'services/date_livraison.dart';
+import 'services/finances.dart';
 import 'services/notifications.dart';
+import 'services/photo_sync_service.dart';
 import 'services/sauvegarde.dart';
+import 'services/sync_service.dart';
 
 /// Fourni au démarrage dans main.dart (ProviderScope.overrides).
 final databaseProvider = Provider<AppDatabase>(
@@ -60,6 +68,145 @@ final commandeRepositoryProvider =
 final rdvRepositoryProvider = Provider((ref) => RdvRepository(ref.watch(databaseProvider).db));
 final utilisateurRepositoryProvider =
     Provider((ref) => UtilisateurRepository(ref.watch(databaseProvider).db));
+final etatSynchroRepositoryProvider =
+    Provider((ref) => EtatSynchroRepository(ref.watch(databaseProvider).db));
+
+// ---------------------------------------------------------------- Authentification cloud & Atelier
+
+/// Active le parcours de connexion cloud (Firebase Auth + Atelier + QR).
+/// Reste `false` en mode 100 % local (ou dans les tests hors-ligne existants)
+/// et est activé lorsque le backend cloud est configuré.
+final cloudAuthActiveProvider = Provider<bool>((ref) => false);
+
+final authServiceProvider = Provider<AuthService>((ref) => AuthServiceMemoire());
+final atelierServiceProvider = Provider<AtelierService>((ref) => AtelierServiceMemoire());
+final syncBackendProvider = Provider<SyncBackend>((ref) => SyncBackendMemoire());
+final photoStorageBackendProvider = Provider<PhotoStorageBackend?>((ref) => null);
+
+final authStateProvider = StreamProvider<CompteCloud?>(
+  (ref) => ref.watch(authServiceProvider).etatConnexion,
+);
+
+final etatSynchroLocalProvider = FutureProvider<EtatSynchroLocal>(
+  (ref) => ref.watch(etatSynchroRepositoryProvider).lire(),
+);
+
+final membresAtelierProvider = StreamProvider.family<List<MembreAtelier>, String>(
+  (ref, atelierId) => ref.watch(atelierServiceProvider).ecouterMembres(atelierId),
+);
+
+final invitationsAtelierProvider = StreamProvider.family<List<InvitationAtelier>, String>(
+  (ref, atelierId) => ref.watch(atelierServiceProvider).ecouterInvitations(atelierId),
+);
+
+/// Écoute en temps réel les droits du membre connecté dans son atelier cloud.
+final monMembreStreamProvider = StreamProvider<MembreAtelier?>((ref) {
+  final etat = ref.watch(etatSynchroLocalProvider).value;
+  final compte = ref.watch(authStateProvider).value;
+  final atelierId = etat?.atelierId;
+  final uid = compte?.uid ?? etat?.userUid;
+  if (atelierId == null || atelierId.isEmpty || uid == null || uid.isEmpty) {
+    return Stream.value(null);
+  }
+  return ref.watch(atelierServiceProvider).ecouterMonMembre(
+        atelierId: atelierId,
+        userUid: uid,
+      );
+});
+
+// ---------------------------------------------------------------- Synchronisation
+
+final syncServiceProvider = Provider<SyncService>(
+  (ref) => SyncService(
+    db: ref.watch(databaseProvider).db,
+    etatRepo: ref.watch(etatSynchroRepositoryProvider),
+    backend: ref.watch(syncBackendProvider),
+  ),
+);
+
+final photoSyncServiceProvider = Provider<PhotoSyncService>(
+  (ref) => PhotoSyncService(
+    db: ref.watch(databaseProvider).db,
+    backend: ref.watch(photoStorageBackendProvider),
+  ),
+);
+
+class EtatSynchroUi {
+  const EtatSynchroUi({
+    this.enCours = false,
+    this.enAttente = 0,
+    this.derniereSynchro,
+    this.erreur,
+  });
+
+  final bool enCours;
+  final int enAttente;
+  final DateTime? derniereSynchro;
+  final String? erreur;
+
+  EtatSynchroUi copyWith({
+    bool? enCours,
+    int? enAttente,
+    DateTime? derniereSynchro,
+    String? erreur,
+    bool effacerErreur = false,
+  }) =>
+      EtatSynchroUi(
+        enCours: enCours ?? this.enCours,
+        enAttente: enAttente ?? this.enAttente,
+        derniereSynchro: derniereSynchro ?? this.derniereSynchro,
+        erreur: effacerErreur ? null : (erreur ?? this.erreur),
+      );
+}
+
+class SyncController extends Notifier<EtatSynchroUi> {
+  @override
+  EtatSynchroUi build() => const EtatSynchroUi();
+
+  Future<void> actualiserCompteur() async {
+    final n = await ref.read(syncServiceProvider).compterEnAttente();
+    state = state.copyWith(enAttente: n);
+  }
+
+  Future<ResultatSynchro?> synchroniser() async {
+    if (state.enCours) return null;
+    state = state.copyWith(enCours: true, effacerErreur: true);
+    try {
+      final service = ref.read(syncServiceProvider);
+      final res = await service.synchroniser();
+      final etat = await ref.read(etatSynchroRepositoryProvider).lire();
+      if (etat.atelierId != null && etat.atelierId!.isNotEmpty) {
+        await ref.read(photoSyncServiceProvider).envoyerEnAttente(etat.atelierId!);
+      }
+      final restant = await service.compterEnAttente();
+      state = state.copyWith(
+        enCours: false,
+        enAttente: restant,
+        derniereSynchro: DateTime.now(),
+      );
+      if (res.recus > 0 || res.suppressionsRecues > 0) {
+        ref.invalidate(clientsProvider);
+        ref.invalidate(commandesProvider);
+        ref.invalidate(modelesProvider);
+        ref.invalidate(activiteProvider);
+        ref.invalidate(agendaProvider);
+        ref.invalidate(agendaMoisProvider);
+        ref.invalidate(suiviClientsProvider);
+        ref.invalidate(financesProvider);
+        ref.invalidate(periodesProvider);
+        ref.invalidate(champsMesureProvider);
+        ref.invalidate(tousChampsMesureProvider);
+      }
+      return res;
+    } catch (e) {
+      state = state.copyWith(enCours: false, erreur: '$e');
+      return null;
+    }
+  }
+}
+
+final syncControllerProvider =
+    NotifierProvider<SyncController, EtatSynchroUi>(SyncController.new);
 
 // ---------------------------------------------------------------- Utilisateurs, session
 
@@ -84,33 +231,38 @@ class Session extends Notifier<Utilisateur?> {
 
 final sessionProvider = NotifierProvider<Session, Utilisateur?>(Session.new);
 
-/// Droits d'administrateur : supprimer, paramètres, sauvegarde, argent.
-/// Sans personne connectée, rien n'est permis. Sur le téléphone d'un employé
-/// entré dans l'atelier en ligne, personne n'est administrateur.
-final estAdminProvider = Provider<bool>((ref) =>
-    (ref.watch(sessionProvider)?.estAdmin ?? false) && !ref.watch(telephoneEmployeProvider));
+/// Permissions effectives de la personne connectée (cloud temps réel, cache hors-ligne,
+/// ou rôle local Administrateur/Employé en mode hors-ligne pur).
+final permissionsProvider = Provider<PermissionsAtelier>((ref) {
+  final cloudActif = ref.watch(cloudAuthActiveProvider);
+  final etatLocal = ref.watch(etatSynchroLocalProvider).value;
+  if (cloudActif && (etatLocal?.estRattache ?? false)) {
+    final live = ref.watch(monMembreStreamProvider).value;
+    if (live != null) {
+      return live.estProprietaire ? PermissionsAtelier.toutes : live.permissions;
+    }
+    return etatLocal!.estProprietaire ? PermissionsAtelier.toutes : etatLocal.permissions;
+  }
+  final local = ref.watch(sessionProvider);
+  if (local == null) return PermissionsAtelier.aucune;
+  return local.estAdmin ? PermissionsAtelier.toutes : PermissionsAtelier.aucune;
+});
 
-// ---------------------------------------------------------------- Atelier en ligne
+final peutVoirFinancesProvider =
+    Provider<bool>((ref) => ref.watch(permissionsProvider).voirFinances);
+final peutEncaisserProvider =
+    Provider<bool>((ref) => ref.watch(permissionsProvider).encaisser);
+final peutSupprimerProvider =
+    Provider<bool>((ref) => ref.watch(permissionsProvider).supprimer);
+final peutGererCatalogueProvider =
+    Provider<bool>((ref) => ref.watch(permissionsProvider).gererCatalogue);
+final peutGererParametresProvider =
+    Provider<bool>((ref) => ref.watch(permissionsProvider).gererParametres);
+final peutGererEquipeProvider =
+    Provider<bool>((ref) => ref.watch(permissionsProvider).gererEquipe);
 
-/// Surchargé dans les tests par un faux service.
-final serviceAtelierProvider = Provider<ServiceAtelier>(
-  (ref) => firebasePret ? AtelierFirebase() : const AtelierIndisponible(),
-);
-
-/// Ce téléphone est celui d'un employé de l'atelier en ligne (réponse immédiate).
-final telephoneEmployeProvider =
-    Provider<bool>((ref) => ref.watch(serviceAtelierProvider).telephoneEmploye);
-
-/// Atelier en ligne de ce téléphone (null : aucun).
-final atelierProvider = FutureProvider<EtatAtelier?>(
-  (ref) => ref.watch(serviceAtelierProvider).etatActuel(),
-);
-
-/// À appeler après avoir créé, rejoint ou quitté un atelier.
-void rafraichirAtelier(WidgetRef ref) {
-  ref.invalidate(atelierProvider);
-  ref.invalidate(telephoneEmployeProvider);
-}
+/// Droits d'administrateur (compatibilité avec les écrans existants).
+final estAdminProvider = Provider<bool>((ref) => ref.watch(permissionsProvider).estComplet);
 
 /// À appeler après toute modification des utilisateurs.
 Future<void> rafraichirUtilisateurs(WidgetRef ref) async {
@@ -120,6 +272,9 @@ Future<void> rafraichirUtilisateurs(WidgetRef ref) async {
 }
 
 // ---------------------------------------------------------------- Rappels
+
+/// Surchargé dans les tests par un faux vérificateur biométrique.
+final biometrieProvider = Provider<VerificateurBiometrie>((ref) => BiometrieLocale());
 
 /// Surchargé dans les tests par un faux notificateur.
 final notificateurProvider = Provider<Notificateur>((ref) => NotificateurAndroid());
@@ -200,6 +355,10 @@ final commandesClientProvider = FutureProvider.family<List<Commande>, int>(
   (ref, clientId) => ref.watch(commandeRepositoryProvider).parClient(clientId),
 );
 
+final rdvsClientProvider = FutureProvider.family<List<RendezVous>, int>(
+  (ref, clientId) => ref.watch(rdvRepositoryProvider).parClient(clientId),
+);
+
 /// Statut affiché à côté de chaque client dans la liste (clé : id du client).
 final suiviClientsProvider = FutureProvider<Map<int, SuiviClient>>(
   (ref) => ref.watch(commandeRepositoryProvider).suiviParClient(DateTime.now()),
@@ -207,21 +366,45 @@ final suiviClientsProvider = FutureProvider<Map<int, SuiviClient>>(
 
 /// Tableau de bord de l'accueil.
 class Activite {
-  const Activite({required this.aujourdhui, required this.enRetard, required this.pretes});
+  const Activite({
+    required this.aujourdhui,
+    required this.enRetard,
+    required this.pretes,
+    required this.rdvsAujourdhui,
+    required this.nbEnCours,
+  });
 
   final List<Commande> aujourdhui;
   final List<Commande> enRetard;
   final List<Commande> pretes;
+  final List<RendezVous> rdvsAujourdhui;
+
+  /// Commandes strictement « En couture » (distinctes des commandes « Prêtes »).
+  final int nbEnCours;
+
+  /// Rendez-vous du jour encore à faire (statut 'prevu').
+  int get nbRdvsPrevusAujourdhui => rdvsAujourdhui.where((r) => r.statut == 'prevu').length;
 }
 
 final activiteProvider = FutureProvider<Activite>((ref) async {
   final repo = ref.watch(commandeRepositoryProvider);
+  final rdvRepo = ref.watch(rdvRepositoryProvider);
   final j = jour(DateTime.now());
+  final actives = await repo.liste(FiltreCommandes.enCours);
   return Activite(
     aujourdhui: await repo.livraisonsEntre(j, j),
     enRetard: await repo.enRetard(j),
-    pretes: await repo.liste(FiltreCommandes.pretes),
+    pretes: actives.where((c) => c.statut == StatutCommande.prete).toList(),
+    rdvsAujourdhui: await rdvRepo.entre(j, j.add(const Duration(days: 1))),
+    nbEnCours: actives.where((c) => c.statut == StatutCommande.enCours).length,
   );
+});
+
+/// Bilan financier sur la période choisie (réservé à l'administrateur).
+final financesProvider =
+    FutureProvider.family<BilanFinancier, PeriodeFinances>((ref, periode) async {
+  final toutes = await ref.watch(commandeRepositoryProvider).liste(FiltreCommandes.toutes);
+  return calculerBilanFinancier(toutes, periode: periode);
 });
 
 // ---------------------------------------------------------------- Agenda
@@ -252,6 +435,23 @@ final agendaProvider = FutureProvider.family<List<JourneeAgenda>, int>((ref, nbJ
   return jours.values.toList()..sort((a, b) => a.jour.compareTo(b.jour));
 });
 
+/// Agenda indexé par jour sur un mois donné (pour la vue calendrier mensuel).
+final agendaMoisProvider =
+    FutureProvider.family<Map<DateTime, JourneeAgenda>, DateTime>((ref, mois) async {
+  final debut = DateTime(mois.year, mois.month, 1);
+  final fin = DateTime(mois.year, mois.month + 1, 0);
+  final livraisons = await ref.watch(commandeRepositoryProvider).livraisonsEntre(debut, fin);
+  final rdvs = await ref.watch(rdvRepositoryProvider).entre(debut, fin.add(const Duration(days: 1)));
+  final jours = <DateTime, JourneeAgenda>{};
+  for (final c in livraisons) {
+    jours.putIfAbsent(jour(c.dateRdv), () => JourneeAgenda(jour(c.dateRdv))).livraisons.add(c);
+  }
+  for (final r in rdvs) {
+    jours.putIfAbsent(jour(r.dateHeure), () => JourneeAgenda(jour(r.dateHeure))).rendezVous.add(r);
+  }
+  return jours;
+});
+
 // ---------------------------------------------------------------- Rafraîchissement
 
 /// À appeler après toute écriture sur un client ou ses mesures.
@@ -261,6 +461,7 @@ void rafraichirClients(WidgetRef ref, [int? clientId]) {
   if (clientId != null) {
     ref.invalidate(clientProvider(clientId));
     ref.invalidate(historiqueMesuresProvider(clientId));
+    ref.invalidate(rdvsClientProvider(clientId));
   }
   replanifierRappels(ref); // le nom du client figure dans les rappels
 }
@@ -271,9 +472,12 @@ void rafraichirCommandes(WidgetRef ref) {
   ref.invalidate(commandeProvider);
   ref.invalidate(paiementsProvider);
   ref.invalidate(commandesClientProvider);
+  ref.invalidate(rdvsClientProvider);
   ref.invalidate(suiviClientsProvider);
   ref.invalidate(activiteProvider);
+  ref.invalidate(financesProvider);
   ref.invalidate(agendaProvider);
+  ref.invalidate(agendaMoisProvider);
   replanifierRappels(ref);
 }
 

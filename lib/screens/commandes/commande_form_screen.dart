@@ -280,7 +280,8 @@ class _CommandeFormScreenState extends ConsumerState<CommandeFormScreen> {
         : const <String>[];
 
     final theme = Theme.of(context);
-    final admin = ref.watch(estAdminProvider);
+    final voirFinances = ref.watch(peutVoirFinancesProvider);
+    final peutEncaisser = ref.watch(peutEncaisserProvider);
     return Scaffold(
       appBar: AppBar(
         title: Text(_c == null ? 'Nouvelle commande' : 'Modifier la commande'),
@@ -481,8 +482,8 @@ class _CommandeFormScreenState extends ConsumerState<CommandeFormScreen> {
 
           // ------------------------------------------------ Prix (administrateur seulement ;
           // pour un employé, le prix suit les modèles choisis, sans être affiché)
-          if (admin) _Titre('Prix'),
-          if (admin) Row(
+          if (voirFinances) _Titre('Prix'),
+          if (voirFinances) Row(
             children: [
               Expanded(
                 child: TextField(
@@ -507,7 +508,7 @@ class _CommandeFormScreenState extends ConsumerState<CommandeFormScreen> {
               ],
             ],
           ),
-          if (admin && _c == null && _verse > 0)
+          if (peutEncaisser && _c == null && _verse > 0)
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: ChoixMoyenPaiement(
@@ -515,12 +516,12 @@ class _CommandeFormScreenState extends ConsumerState<CommandeFormScreen> {
                 onChange: (m) => setState(() => _moyenAvance = m),
               ),
             ),
-          if (admin && _c != null && _verse > 0)
+          if (voirFinances && _c != null && _verse > 0)
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: Text('Déjà versé : ${formatFcfa(_verse)} (détail sur la fiche de la commande)'),
             ),
-          if (admin && (lireMontant(_prix.text) ?? 0) > 0)
+          if (voirFinances && (lireMontant(_prix.text) ?? 0) > 0)
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: Text(

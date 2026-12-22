@@ -7,6 +7,7 @@ import 'package:intl/date_symbol_data_local.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:tail_pro/core/database.dart';
 import 'package:tail_pro/core/format.dart';
+import 'package:tail_pro/core/icons/app_icons.dart';
 import 'package:tail_pro/main.dart';
 import 'package:tail_pro/models/client.dart';
 import 'package:tail_pro/models/commande.dart';
@@ -68,7 +69,7 @@ void main() {
     await attendre(tester);
     expect(find.textContaining('Aucun client'), findsOneWidget);
 
-    await tester.tap(find.byIcon(Icons.person_add));
+    await tester.tap(find.byIcon(AppIcons.personAdd));
     await attendre(tester);
     await tester.enterText(find.widgetWithText(TextFormField, 'Nom *'), 'OUEDRAOGO');
     await tester.enterText(find.widgetWithText(TextFormField, 'Prénom'), 'Awa');
@@ -440,7 +441,9 @@ void main() {
     await attendre(tester);
     await taper('1234');
     expect(find.byTooltip('Paramètres'), findsOneWidget);
-    expect(find.textContaining('Reste'), findsOneWidget);
+    // Le reste à payer de la commande, et celui du mois sur la carte « Finances du mois ».
+    expect(find.text('Finances du mois'), findsOneWidget);
+    expect(find.textContaining('Reste'), findsWidgets);
 
     // Encaisser une partie en mobile money : visible dans l'historique.
     await tester.tap(find.text('Fati KABORE'));

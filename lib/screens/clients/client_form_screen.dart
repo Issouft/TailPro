@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../models/client.dart';
 import '../../providers.dart';
+import '../../services/contacts.dart';
 import '../../services/photos.dart';
 
 /// Création ou modification d'un client (F-C1). Renvoie l'id enregistré.
@@ -30,6 +31,30 @@ class _ClientFormScreenState extends ConsumerState<ClientFormScreen> {
   Future<void> _choisirPhoto() async {
     final chemin = await Photos.choisir(context);
     if (chemin != null) setState(() => _photo = chemin);
+  }
+
+  Future<void> _importerContact() async {
+    final (statut, contact) = await ContactsService.choisir();
+    if (!mounted) return;
+    switch (statut) {
+      case StatutImportContact.ok:
+        if (contact == null) return;
+        setState(() {
+          if (contact.nom.isNotEmpty) _nom.text = contact.nom.toUpperCase();
+          if (contact.prenom.isNotEmpty) _prenom.text = contact.prenom;
+          if (contact.telephone.isNotEmpty) _tel.text = contact.telephone;
+        });
+      case StatutImportContact.permissionRefusee:
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Autorisez l\'accès aux contacts pour importer un client.')),
+        );
+      case StatutImportContact.indisponible:
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Import de contacts indisponible sur cet appareil.')),
+        );
+      case StatutImportContact.annule:
+        break;
+    }
   }
 
   @override
@@ -119,6 +144,14 @@ class _ClientFormScreenState extends ConsumerState<ClientFormScreen> {
               ),
             ),
             const SizedBox(height: 16),
+            if (widget.client == null) ...[
+              OutlinedButton.icon(
+                onPressed: _importerContact,
+                icon: const Icon(Icons.contacts_outlined),
+                label: const Text('Importer depuis les contacts'),
+              ),
+              const SizedBox(height: 12),
+            ],
             TextFormField(
               controller: _nom,
               decoration: const InputDecoration(labelText: 'Nom *', prefixIcon: Icon(Icons.person)),

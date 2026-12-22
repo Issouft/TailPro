@@ -101,16 +101,17 @@ void main() {
     expect(traces, hasLength(2));
   });
 
-  test('migration v8 → v9 : le total déjà versé devient un paiement', () async {
-    final chemin = '${await databaseFactoryFfi.getDatabasesPath()}/migration_v9_test.db';
+  test('migration v12 → v13 : le total déjà versé devient un paiement', () async {
+    final chemin = '${await databaseFactoryFfi.getDatabasesPath()}/migration_v13_test.db';
     await databaseFactoryFfi.deleteDatabase(chemin);
-    final v8 = await databaseFactoryFfi.openDatabase(chemin,
+    final v12 = await databaseFactoryFfi.openDatabase(chemin,
         options: OpenDatabaseOptions(
-          version: 8,
+          version: 12,
           onCreate: (db, _) async {
             await db.execute('CREATE TABLE suppressions (id INTEGER PRIMARY KEY, '
                 'table_nom TEXT, uid TEXT, le INTEGER)');
             await db.execute('CREATE TABLE commandes (id INTEGER PRIMARY KEY, uid TEXT, '
+                'maj INTEGER NOT NULL DEFAULT 0, envoye INTEGER NOT NULL DEFAULT 0, '
                 'date_commande TEXT NOT NULL, avance INTEGER NOT NULL DEFAULT 0)');
             await db.insert('commandes',
                 {'id': 1, 'uid': 'abc', 'date_commande': '2026-12-01T00:00:00.000', 'avance': 5000});
@@ -118,17 +119,52 @@ void main() {
                 {'id': 2, 'uid': 'def', 'date_commande': '2026-12-02T00:00:00.000'});
           },
         ));
-    await v8.close();
+    await v12.close();
 
-    final v9 = await AppDatabase.open(factory: databaseFactoryFfi, path: chemin);
-    final p = (await v9.db.query('paiements')).single; // rien pour la commande sans avance
+    final v13 = await AppDatabase.open(factory: databaseFactoryFfi, path: chemin);
+    final p = (await v13.db.query('paiements')).single; // rien pour la commande sans avance
     expect([p['commande_id'], p['montant'], p['moyen'], p['uid'], p['envoye']],
         [1, 5000, 'reprise', 'reprise-abc', 0]);
     expect(p['maj'] as int, greaterThan(0));
-    // Les paiements suivants sont suivis comme les autres fiches.
-    await v9.db.insert('paiements', {'commande_id': 2, 'montant': 100, 'date': '2026-12-03'});
-    expect((await v9.db.query('paiements', where: 'commande_id = 2')).single['uid'], isNotNull);
+    // Les paiements suivants sont suivis, et le cumul de la commande suit.
+    await v13.db.insert('paiements', {'commande_id': 2, 'montant': 100, 'date': '2026-12-03'});
+    expect((await v13.db.query('paiements', where: 'commande_id = 2')).single['uid'], isNotNull);
+    final cmd = await v13.db.query('commandes', orderBy: 'id');
+    expect(cmd.map((c) => c['avance']), [5000, 100]);
+    await v13.close();
+    await databaseFactoryFfi.deleteDatabase(chemin);
+  });
+
+  test('base passée par la première version des paiements (« v9 ») : réparée en v13', () async {
+    final chemin = '${await databaseFactoryFfi.getDatabasesPath()}/migration_v9p_test.db';
+    await databaseFactoryFfi.deleteDatabase(chemin);
+    // Installation neuve de cette version : paiements, mais ni `avance` ni thèmes.
+    final v9 = await databaseFactoryFfi.openDatabase(chemin,
+        options: OpenDatabaseOptions(
+          version: 9,
+          onCreate: (db, _) async {
+            await db.execute('CREATE TABLE parametres (id INTEGER PRIMARY KEY)');
+            await db.insert('parametres', {'id': 1});
+            await db.execute('CREATE TABLE prises_mesure (id INTEGER PRIMARY KEY)');
+            await db.execute('CREATE TABLE commandes (id INTEGER PRIMARY KEY, uid TEXT, '
+                'maj INTEGER NOT NULL DEFAULT 0, envoye INTEGER NOT NULL DEFAULT 0, '
+                'date_commande TEXT NOT NULL)');
+            await db.insert('commandes', {'id': 1, 'uid': 'abc', 'date_commande': '2026-12-01'});
+            await db.execute('CREATE TABLE paiements (id INTEGER PRIMARY KEY, commande_id INTEGER, '
+                "montant INTEGER, date TEXT, moyen TEXT NOT NULL DEFAULT 'especes', "
+                "encaisse_par TEXT NOT NULL DEFAULT '', uid TEXT, maj INTEGER, envoye INTEGER)");
+            await db.insert('paiements',
+                {'commande_id': 1, 'montant': 3000, 'date': '2026-12-02', 'uid': 'p1', 'maj': 1});
+          },
+        ));
     await v9.close();
+
+    final v13 = await AppDatabase.open(factory: databaseFactoryFfi, path: chemin);
+    final params = (await v13.db.query('parametres')).single;
+    expect([params['theme_id'], params['motif_id']], ['daylight_light', 'faso_diamonds']);
+    expect((await v13.db.query('commandes')).single['avance'], 3000);
+    expect(await v13.db.query('paiements'), hasLength(1)); // aucun paiement en double
+    await v13.close();
     await databaseFactoryFfi.deleteDatabase(chemin);
   });
 
@@ -209,6 +245,7 @@ void main() {
             await db.insert('commandes', {'id': 1, 'tissu_source': 'client', 'tissu_photo': '/p/t.jpg'});
             await db.insert('commandes', {'id': 2, 'tissu_source': 'atelier'});
             await db.execute('CREATE TABLE parametres (id INTEGER PRIMARY KEY)');
+            await db.execute('CREATE TABLE prises_mesure (id INTEGER PRIMARY KEY)');
           },
         ));
     await v3.close();
@@ -290,7 +327,7 @@ void main() {
     expect(liste.single.clientNom, 'Awa OUEDRAOGO');
   });
 
-  test('migration v1 → v9 : colonnes ajoutées, données conservées', () async {
+  test('migration v1 → v13 : colonnes ajoutées, données conservées', () async {
     final chemin = '${await databaseFactoryFfi.getDatabasesPath()}/migration_test.db';
     await databaseFactoryFfi.deleteDatabase(chemin);
     // Base v1 minimale (tables touchées par la migration).
@@ -303,6 +340,7 @@ void main() {
                 "statut TEXT NOT NULL DEFAULT 'enregistree')");
             await db.execute('CREATE TABLE rendez_vous (id INTEGER PRIMARY KEY)');
             await db.execute('CREATE TABLE modeles (id INTEGER PRIMARY KEY, nom TEXT)');
+            await db.execute('CREATE TABLE prises_mesure (id INTEGER PRIMARY KEY)');
             await db.insert('modeles', {'nom': 'Boubou'});
             await db.insert('commandes', {'id': 1, 'client_id': 1, 'statut': 'enregistree'});
             await db.insert('commandes', {'id': 2, 'client_id': 1, 'statut': 'prete'});
@@ -337,6 +375,9 @@ void main() {
     expect(suivis.every((r) => r['uid'] != null && (r['maj'] as int) > 0 && r['envoye'] == 0),
         isTrue);
     expect(await v2.db.query('suppressions'), isEmpty);
+    // v9 (thèmes) et v13 (paiements) : réglages par défaut, aucun paiement inventé.
+    expect([p['theme_id'], p['motif_id']], ['daylight_light', 'faso_diamonds']);
+    expect(await v2.db.query('paiements'), isEmpty);
     await v2.close();
     await databaseFactoryFfi.deleteDatabase(chemin);
   });

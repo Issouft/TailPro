@@ -4,16 +4,30 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/date_symbol_data_local.dart';
 
 import 'core/database.dart';
+import 'core/theme/app_theme.dart';
+import 'core/theme/background_pattern.dart';
 import 'providers.dart';
 import 'screens/securite/porte_entree.dart';
-import 'services/atelier_firebase.dart';
+import 'services/firebase_backend.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await initializeDateFormatting('fr');
-  await demarrerFirebase();
+  final firebaseActif = await demarrerFirebase();
   final database = await AppDatabase.open();
-  runApp(TailProRacine(database: database));
+  runApp(
+    TailProRacine(
+      database: database,
+      surcharges: [
+        if (firebaseActif) ...[
+          cloudAuthActiveProvider.overrideWithValue(true),
+          authServiceProvider.overrideWithValue(FirebaseAuthService()),
+          atelierServiceProvider.overrideWithValue(FirebaseAtelierService()),
+          syncBackendProvider.overrideWithValue(FirestoreSyncBackend()),
+        ],
+      ],
+    ),
+  );
 }
 
 /// Tient la base ouverte. Après une restauration, la nouvelle base remplace
@@ -47,61 +61,26 @@ class _TailProRacineState extends State<TailProRacine> {
       );
 }
 
-class TailProApp extends StatelessWidget {
+class TailProApp extends ConsumerWidget {
   const TailProApp({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    // Bleu et blanc : bleu franc pour les boutons et la barre du haut, fonds blancs
-    // (et non teintés, comme Material 3 le ferait par défaut).
-    const bleu = Color(0xFF1565C0);
-    final scheme = ColorScheme.fromSeed(
-      seedColor: bleu,
-      primary: bleu,
-      surface: Colors.white,
-    );
+  Widget build(BuildContext context, WidgetRef ref) {
+    final parametres = ref.watch(parametresProvider).value;
+    final preset = parametres?.themePreset ?? AppThemePreset.daylightLight;
+    final pattern = parametres?.motif ?? AppBackgroundPattern.fasoDiamonds;
+
     return MaterialApp(
       title: 'Tail Pro',
       debugShowCheckedModeBanner: false,
       locale: const Locale('fr'),
       supportedLocales: const [Locale('fr')],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
-      theme: ThemeData(
-        colorScheme: scheme,
-        scaffoldBackgroundColor: Colors.white,
-        appBarTheme: AppBarTheme(
-          backgroundColor: scheme.primary,
-          foregroundColor: scheme.onPrimary,
-        ),
-        navigationBarTheme: NavigationBarThemeData(
-          backgroundColor: Colors.white,
-          indicatorColor: scheme.primaryContainer,
-          // Fine ligne pour séparer la barre du bas du contenu blanc.
-          shadowColor: Colors.black,
-          elevation: 3,
-        ),
-        floatingActionButtonTheme: FloatingActionButtonThemeData(
-          backgroundColor: scheme.primary,
-          foregroundColor: scheme.onPrimary,
-        ),
-        cardTheme: CardThemeData(
-          color: Colors.white,
-          surfaceTintColor: Colors.transparent,
-          elevation: 1,
-          // Sur fond blanc, une carte blanche a besoin d'un contour.
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-            side: BorderSide(color: scheme.outlineVariant),
-          ),
-        ),
-        // Gros boutons et champs lisibles (ergonomie : peu de texte, grandes cibles).
-        filledButtonTheme: FilledButtonThemeData(
-          style: FilledButton.styleFrom(minimumSize: const Size(64, 52)),
-        ),
-        outlinedButtonTheme: OutlinedButtonThemeData(
-          style: OutlinedButton.styleFrom(minimumSize: const Size(64, 52)),
-        ),
-        inputDecorationTheme: const InputDecorationTheme(border: OutlineInputBorder()),
+      theme: AppTheme.fromPreset(preset),
+      builder: (context, child) => PatternedBackground(
+        preset: preset,
+        pattern: pattern,
+        child: child ?? const SizedBox.shrink(),
       ),
       home: const PorteEntree(),
     );

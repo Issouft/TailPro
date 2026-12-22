@@ -3,9 +3,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/format.dart';
+import '../../core/icons/app_icons.dart';
+import '../../core/theme/app_theme.dart';
+import '../../core/theme/background_pattern.dart';
 import '../../models/parametres.dart';
 import '../../providers.dart';
-import '../atelier/atelier_screen.dart';
+import '../../services/photos.dart';
+import '../equipe/equipe_screen.dart';
 import '../securite/utilisateurs_screen.dart';
 import 'champs_mesure_screen.dart';
 import 'sauvegarde_screen.dart';
@@ -39,6 +43,9 @@ class _Formulaire extends ConsumerStatefulWidget {
 class _FormulaireState extends ConsumerState<_Formulaire> {
   late final _nom = TextEditingController(text: widget.initial.nomAtelier);
   late final _tel = TextEditingController(text: widget.initial.telephone);
+  late String? _logo = widget.initial.logo;
+  late AppThemePreset _themePreset = widget.initial.themePreset;
+  late AppBackgroundPattern _motif = widget.initial.motif;
   late final _delai = TextEditingController(text: '${widget.initial.delaiDefaut}');
   late final _parPiece = TextEditingController(text: '${widget.initial.joursParPieceSupp}');
   late final _capacite = TextEditingController(text: '${widget.initial.capaciteJour}');
@@ -74,11 +81,14 @@ class _FormulaireState extends ConsumerState<_Formulaire> {
       return;
     }
     setState(() => _enCours = true);
+    final ancienLogo = widget.initial.logo;
     await ref
         .read(parametresRepositoryProvider)
         .enregistrer(
           widget.initial.copyWith(
             nomAtelier: _nom.text.trim().isEmpty ? 'Mon atelier' : _nom.text.trim(),
+            logo: _logo,
+            sansLogo: _logo == null,
             telephone: _tel.text.trim(),
             joursTravailles: _jours,
             joursFeries: _feries,
@@ -90,6 +100,9 @@ class _FormulaireState extends ConsumerState<_Formulaire> {
             notifRdvMinutes: _notifRdv,
           ),
         );
+    if (ancienLogo != null && ancienLogo != _logo) {
+      await Photos.supprimer(ancienLogo);
+    }
     if (!mounted) return;
     setState(() => _enCours = false);
     rafraichirParametres(ref);
@@ -152,6 +165,178 @@ class _FormulaireState extends ConsumerState<_Formulaire> {
     setState(() {
       _autorisees = autorisees;
     });
+  }
+
+  Future<void> _choisirTheme(AppThemePreset preset) async {
+    setState(() => _themePreset = preset);
+    await ref.read(parametresRepositoryProvider).enregistrerApparence(themeId: preset.id);
+    ref.invalidate(parametresProvider);
+  }
+
+  Future<void> _choisirMotif(AppBackgroundPattern motif) async {
+    setState(() => _motif = motif);
+    await ref.read(parametresRepositoryProvider).enregistrerApparence(motifId: motif.id);
+    ref.invalidate(parametresProvider);
+  }
+
+  List<Widget> _sectionApparence(ThemeData theme) {
+    final scheme = theme.colorScheme;
+    return [
+      GridView.count(
+        crossAxisCount: 2,
+        shrinkWrap: true,
+        physics: const NeverScrollableScrollPhysics(),
+        mainAxisSpacing: 10,
+        crossAxisSpacing: 10,
+        childAspectRatio: 2.05,
+        children: AppThemePreset.values.map((preset) {
+          final selected = _themePreset == preset;
+          return InkWell(
+            onTap: () => _choisirTheme(preset),
+            borderRadius: BorderRadius.circular(12),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 160),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: preset.surface,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: selected ? preset.primary : preset.border,
+                  width: selected ? 2.2 : 1,
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Row(
+                    children: [
+                      _PointCouleur(color: preset.background, border: preset.border),
+                      const SizedBox(width: 4),
+                      _PointCouleur(color: preset.primary),
+                      const Spacer(),
+                      if (selected)
+                        Icon(AppIcons.ready, size: 18, color: preset.primary),
+                    ],
+                  ),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        preset.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: preset.text,
+                        ),
+                      ),
+                      Text(
+                        preset.subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          color: preset.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+      const SizedBox(height: 14),
+      Text(
+        'Motif d\'arrière-plan',
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          color: scheme.onSurface.withValues(alpha: 0.75),
+        ),
+      ),
+      const SizedBox(height: 8),
+      SizedBox(
+        height: 86,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          itemCount: AppBackgroundPattern.values.length,
+          separatorBuilder: (_, _) => const SizedBox(width: 10),
+          itemBuilder: (context, index) {
+            final pattern = AppBackgroundPattern.values[index];
+            final selected = _motif == pattern;
+            final preset = _themePreset;
+            return InkWell(
+              onTap: () => _choisirMotif(pattern),
+              borderRadius: BorderRadius.circular(12),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 160),
+                width: 104,
+                decoration: BoxDecoration(
+                  color: preset.background,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: selected ? preset.primary : preset.border,
+                    width: selected ? 2.2 : 1,
+                  ),
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      if (pattern != AppBackgroundPattern.none)
+                        CustomPaint(
+                          painter: BackgroundPatternPainter(
+                            pattern: pattern,
+                            color: preset.primary,
+                            isDark: preset.brightness == Brightness.dark,
+                          ),
+                        ),
+                      Padding(
+                        padding: const EdgeInsets.all(8),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Align(
+                              alignment: Alignment.topRight,
+                              child: selected
+                                  ? Icon(AppIcons.ready, size: 16, color: preset.primary)
+                                  : const SizedBox(height: 16),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: preset.surface.withValues(alpha: 0.88),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                pattern.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: preset.text,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    ];
   }
 
   List<Widget> _sectionNotifications(ThemeData theme) {
@@ -243,7 +428,42 @@ class _FormulaireState extends ConsumerState<_Formulaire> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        titre('Apparence & Thème'),
+        ..._sectionApparence(theme),
+
         titre('Atelier'),
+        Row(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: PhotoLocale(_logo, taille: 64, icone: AppIcons.store),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      final chemin = await Photos.choisir(context);
+                      if (chemin != null && mounted) setState(() => _logo = chemin);
+                    },
+                    icon: const Icon(Icons.add_photo_alternate_outlined),
+                    label: Text(_logo == null ? 'Logo de l\'atelier' : 'Changer le logo'),
+                  ),
+                  if (_logo != null)
+                    TextButton.icon(
+                      onPressed: () => setState(() => _logo = null),
+                      icon: const Icon(Icons.delete_outline),
+                      label: const Text('Retirer'),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
         TextField(
           controller: _nom,
           decoration: const InputDecoration(labelText: 'Nom de l\'atelier'),
@@ -347,13 +567,64 @@ class _FormulaireState extends ConsumerState<_Formulaire> {
           ),
         ),
 
+        titre('Équipe et partage'),
+        Card(
+          child: Column(
+            children: [
+              ListTile(
+                leading: const Icon(Icons.qr_code_2),
+                title: const Text('Équipe et appareils (QR code)'),
+                subtitle: const Text('Partager l\'atelier et gérer les permissions par compte'),
+                trailing: const Icon(AppIcons.arrowNext, size: 18),
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const EquipeScreen()),
+                ),
+              ),
+              if (ref.watch(cloudAuthActiveProvider)) ...[
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.sync),
+                  title: const Text('Synchroniser maintenant'),
+                  subtitle: Text(
+                    ref.watch(syncControllerProvider).enCours
+                        ? 'Synchronisation en cours…'
+                        : 'Envoyer et recevoir les modifications de l\'atelier',
+                  ),
+                  onTap: () async {
+                    final res = await ref.read(syncControllerProvider.notifier).synchroniser();
+                    if (!context.mounted) return;
+                    if (res != null) {
+                      _message(
+                        'Synchronisé (${res.envoyes} envoyé(s), ${res.recus} reçu(s))',
+                      );
+                    }
+                  },
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: Icon(Icons.logout_outlined, color: theme.colorScheme.error),
+                  title: Text(
+                    'Se déconnecter du compte',
+                    style: TextStyle(color: theme.colorScheme.error),
+                  ),
+                  onTap: () async {
+                    await ref.read(authServiceProvider).deconnecter();
+                    if (context.mounted) Navigator.popUntil(context, (r) => r.isFirst);
+                  },
+                ),
+              ],
+            ],
+          ),
+        ),
+
         titre('Sécurité'),
         Card(
           child: ListTile(
-            leading: const Icon(Icons.lock_outline),
+            leading: const Icon(AppIcons.lock),
             title: const Text('Utilisateurs et code PIN'),
             subtitle: const Text('Verrouiller l\'appli, comptes des employés'),
-            trailing: const Icon(Icons.chevron_right),
+            trailing: const Icon(AppIcons.arrowNext, size: 18),
             onTap: () => Navigator.push(
               context,
               MaterialPageRoute(builder: (_) => const UtilisateursScreen()),
@@ -361,27 +632,13 @@ class _FormulaireState extends ConsumerState<_Formulaire> {
           ),
         ),
 
-        titre('En ligne'),
-        Card(
-          child: ListTile(
-            leading: const Icon(Icons.cloud_outlined),
-            title: const Text('Atelier en ligne'),
-            subtitle: const Text('Relier les téléphones de l\'atelier'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const AtelierScreen()),
-            ),
-          ),
-        ),
-
         titre('Données'),
         Card(
           child: ListTile(
-            leading: const Icon(Icons.backup_outlined),
+            leading: const Icon(AppIcons.backup),
             title: const Text('Sauvegarde et restauration'),
             subtitle: const Text('Garder une copie de tout hors du téléphone'),
-            trailing: const Icon(Icons.chevron_right),
+            trailing: const Icon(AppIcons.arrowNext, size: 18),
             onTap: () => Navigator.push(
               context,
               MaterialPageRoute(builder: (_) => const SauvegardeScreen()),
@@ -392,10 +649,10 @@ class _FormulaireState extends ConsumerState<_Formulaire> {
         titre('Mesures'),
         Card(
           child: ListTile(
-            leading: const Icon(Icons.straighten),
+            leading: const Icon(AppIcons.measures),
             title: const Text('Champs de mesure'),
             subtitle: const Text('Ajouter, renommer ou masquer des mesures'),
-            trailing: const Icon(Icons.chevron_right),
+            trailing: const Icon(AppIcons.arrowNext, size: 18),
             onTap: () => Navigator.push(
               context,
               MaterialPageRoute(builder: (_) => const ChampsMesureScreen()),
@@ -406,6 +663,24 @@ class _FormulaireState extends ConsumerState<_Formulaire> {
       ],
     );
   }
+}
+
+class _PointCouleur extends StatelessWidget {
+  const _PointCouleur({required this.color, this.border});
+
+  final Color color;
+  final Color? border;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        width: 14,
+        height: 14,
+        decoration: BoxDecoration(
+          color: color,
+          shape: BoxShape.circle,
+          border: border != null ? Border.all(color: border!, width: 1) : null,
+        ),
+      );
 }
 
 class _PeriodeDialog extends StatefulWidget {

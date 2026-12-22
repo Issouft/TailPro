@@ -36,6 +36,38 @@ class _EcranVerrouState extends ConsumerState<EcranVerrou> {
   int _echecs = 0;
   DateTime? _bloqueJusqua;
   Timer? _minuteur;
+  bool _biometrieDisponible = false;
+  bool _biometrieEnCours = false;
+  bool _biometrieAutoTentee = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _verifierBiometrie();
+  }
+
+  Future<void> _verifierBiometrie() async {
+    final dispo = await ref.read(biometrieProvider).disponible();
+    if (mounted && dispo) setState(() => _biometrieDisponible = true);
+  }
+
+  Future<void> _deverrouillerBiometrie(Utilisateur u) async {
+    if (_biometrieEnCours || _secondesRestantes > 0) return;
+    setState(() {
+      _biometrieEnCours = true;
+      _erreur = null;
+    });
+    final ok = await ref
+        .read(biometrieProvider)
+        .authentifier('Déverrouiller Tail Pro (${u.nom})');
+    if (!mounted) return;
+    setState(() => _biometrieEnCours = false);
+    if (ok) {
+      _echecs = 0;
+      _saisie = '';
+      widget.onOuvert(u);
+    }
+  }
 
   @override
   void dispose() {
@@ -159,6 +191,15 @@ class _EcranVerrouState extends ConsumerState<EcranVerrou> {
 
   Widget _contenu(ThemeData theme, String? atelier, List<Utilisateur> comptes, Utilisateur u) {
     final attente = _secondesRestantes;
+    final bioActive = ref.watch(parametresProvider).value?.biometrieActive ?? true;
+    final bioAutorisee =
+        _biometrieDisponible && bioActive && (comptes.length == 1 || u.estAdmin);
+    if (bioAutorisee && !_biometrieAutoTentee && attente == 0) {
+      _biometrieAutoTentee = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _deverrouillerBiometrie(u);
+      });
+    }
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(16),
@@ -207,6 +248,16 @@ class _EcranVerrouState extends ConsumerState<EcranVerrou> {
               onEffacer: _effacer,
               onValider: () => _valider(u),
             ),
+            if (bioAutorisee) ...[
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: attente == 0 && !_biometrieEnCours
+                    ? () => _deverrouillerBiometrie(u)
+                    : null,
+                icon: const Icon(Icons.fingerprint),
+                label: const Text('Déverrouiller par empreinte'),
+              ),
+            ],
             const SizedBox(height: 8),
             TextButton(onPressed: () => _oublie(u), child: const Text('Code PIN oublié ?')),
           ],

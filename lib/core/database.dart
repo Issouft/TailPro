@@ -20,9 +20,16 @@ class AppDatabase {
   ///      et délai avant verrouillage (`parametres.verrou_minutes`).
   /// v8 : préparation de la synchronisation en ligne — identifiant unique (`uid`),
   ///      date de modification (`maj`), indicateur `envoye` et table `suppressions`.
-  /// v9 : historique des paiements (table `paiements`). La colonne commandes.avance
-  ///      reste dans les bases mises à jour mais n'est plus lue.
-  static const int version = 9;
+  /// v9 : apparence multi-thèmes et motifs d'arrière-plan (`theme_id`, `motif_id`).
+  /// v10 : type d'élément sur les prises de mesures (`type_vetement`) et activation
+  ///       du déverrouillage biométrique (`parametres.biometrie_active`).
+  /// v11 : état de synchronisation cloud (`etat_synchro`) et suivi des photos (`photos_sync`).
+  /// v12 : indicateur d'affichage du carrousel de bienvenue (`etat_synchro.bienvenue_vue`).
+  /// v13 : historique des paiements (table `paiements`). `commandes.avance` reste le
+  ///       total versé, recalculé par SQLite à chaque paiement (voir [_cumulPaiements]).
+  ///       Cette étape répare aussi une base passée par une première version des
+  ///       paiements, numérotée v9 avant la fusion avec les thèmes.
+  static const int version = 13;
 
   /// Tables partagées entre les téléphones de l'atelier. Les tables de liaison
   /// (`valeurs_mesure`, `commande_modeles`) voyagent avec leur fiche parente.
@@ -62,6 +69,7 @@ class AppDatabase {
           await _createSchema(db);
           await _seed(db);
           await _preparerSynchro(db);
+          await _cumulPaiements(db);
         },
         onUpgrade: (db, ancienne, _) async {
           if (ancienne < 2) {
@@ -104,11 +112,30 @@ class AppDatabase {
             await _preparerSynchro(db);
           }
           if (ancienne < 9) {
-            await db.execute(_tablePaiements);
-            await db.execute(_indexPaiements);
-            await _ajouterColonnesSuivi(db, 'paiements');
-            await _suivreModifications(db, 'paiements');
-            await _reprendreAvances(db);
+            for (final colonne in _colonnesApparence) {
+              await db.execute('ALTER TABLE parametres ADD COLUMN $colonne');
+            }
+          }
+          if (ancienne < 10) {
+            await db.execute(
+                "ALTER TABLE prises_mesure ADD COLUMN type_vetement TEXT NOT NULL DEFAULT 'ensemble'");
+            await db.execute('ALTER TABLE parametres ADD COLUMN $_colonneBiometrie');
+          }
+          if (ancienne < 11) {
+            await _creerTablesSynchroCloud(db);
+          }
+          if (ancienne < 12) {
+            final cols = (await db.rawQuery('PRAGMA table_info(etat_synchro)'))
+                .map((c) => c['name'] as String)
+                .toSet();
+            if (!cols.contains('bienvenue_vue')) {
+              await db.execute(
+                'ALTER TABLE etat_synchro ADD COLUMN bienvenue_vue INTEGER NOT NULL DEFAULT 1',
+              );
+            }
+          }
+          if (ancienne < 13) {
+            await _installerPaiements(db);
           }
         },
       ),
@@ -117,6 +144,39 @@ class AppDatabase {
   }
 
   Future<void> close() => db.close();
+
+  /// Vide les données métier locales (avant de rejoindre un atelier ou après révocation)
+  /// tout en conservant les préférences locales d'apparence et de notifications.
+  Future<void> viderDonneesAtelier() async {
+    await db.transaction((txn) async {
+      await txn.execute('DELETE FROM rendez_vous');
+      await txn.execute('DELETE FROM commande_modeles');
+      await txn.execute('DELETE FROM paiements');
+      await txn.execute('DELETE FROM commandes');
+      await txn.execute('DELETE FROM valeurs_mesure');
+      await txn.execute('DELETE FROM prises_mesure');
+      await txn.execute('DELETE FROM modeles');
+      await txn.execute('DELETE FROM clients');
+      await txn.execute('DELETE FROM champs_mesure');
+      await txn.execute('DELETE FROM periodes_forte_demande');
+      await txn.execute('DELETE FROM suppressions');
+      await txn.execute('DELETE FROM photos_sync');
+      await txn.update(
+        'etat_synchro',
+        {'derniere_synchro_ms': 0},
+        where: 'id = 1',
+      );
+    });
+  }
+
+  /// Indique si la base contient déjà des données métier (clients, commandes ou modèles).
+  Future<bool> aDesDonneesMetier() async {
+    for (final t in ['clients', 'commandes', 'modeles']) {
+      final res = await db.rawQuery('SELECT COUNT(*) AS n FROM $t');
+      if ((Sqflite.firstIntValue(res) ?? 0) > 0) return true;
+    }
+    return false;
+  }
 
   /// Fichier de la base sur le téléphone.
   static Future<String> cheminParDefaut([DatabaseFactory? factory]) async =>
@@ -132,6 +192,15 @@ class AppDatabase {
   /// v7 : minutes passées hors de l'appli avant de redemander le code PIN.
   static const _colonneVerrou = 'verrou_minutes INTEGER NOT NULL DEFAULT 5';
 
+  /// v9 : thème visuel et motif d'arrière-plan (alignés sur MobM).
+  static const _colonnesApparence = [
+    "theme_id TEXT NOT NULL DEFAULT 'daylight_light'",
+    "motif_id TEXT NOT NULL DEFAULT 'faso_diamonds'",
+  ];
+
+  /// v10 : déverrouillage biométrique (empreinte / visage) si l'appareil le supporte.
+  static const _colonneBiometrie = 'biometrie_active INTEGER NOT NULL DEFAULT 1';
+
   /// `pin` et `secours` : empreintes (jamais le code en clair), voir services/code_pin.dart.
   static const _tableUtilisateurs = '''
       CREATE TABLE utilisateurs (
@@ -142,7 +211,37 @@ class AppDatabase {
         secours TEXT
       )''';
 
-  /// v9 : un versement par ligne ; le total versé d'une commande en est la somme.
+  /// v11 : état local de la connexion à l'atelier cloud et suivi des photos.
+  static Future<void> _creerTablesSynchroCloud(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS etat_synchro (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        atelier_id TEXT,
+        atelier_nom TEXT NOT NULL DEFAULT '',
+        user_uid TEXT,
+        user_email TEXT NOT NULL DEFAULT '',
+        user_nom TEXT NOT NULL DEFAULT '',
+        role_preset TEXT NOT NULL DEFAULT 'chef_atelier',
+        permissions_json TEXT NOT NULL DEFAULT '',
+        est_proprietaire INTEGER NOT NULL DEFAULT 0,
+        derniere_synchro_ms INTEGER NOT NULL DEFAULT 0,
+        bienvenue_vue INTEGER NOT NULL DEFAULT 0
+      )''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS photos_sync (
+        chemin_local TEXT PRIMARY KEY,
+        storage_path TEXT,
+        etat TEXT NOT NULL DEFAULT 'en_attente_envoi',
+        maj INTEGER NOT NULL DEFAULT 0
+      )''');
+    await db.insert(
+      'etat_synchro',
+      {'id': 1},
+      conflictAlgorithm: ConflictAlgorithm.ignore,
+    );
+  }
+
+  /// v13 : un versement par ligne ; le total versé d'une commande en est la somme.
   static const _tablePaiements = '''
       CREATE TABLE paiements (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -153,7 +252,74 @@ class AppDatabase {
         encaisse_par TEXT NOT NULL DEFAULT ''
       )''';
   static const _indexPaiements =
-      'CREATE INDEX idx_paiements_commande ON paiements(commande_id, date)';
+      'CREATE INDEX IF NOT EXISTS idx_paiements_commande ON paiements(commande_id, date)';
+
+  static Future<Set<String>> _colonnes(Database db, String table) async =>
+      (await db.rawQuery('PRAGMA table_info($table)')).map((c) => c['name'] as String).toSet();
+
+  /// v13 : installe les paiements, quelle que soit la base de départ :
+  /// - v12 (thèmes, synchro) : la table est créée, l'ancien total devient un paiement ;
+  /// - « v9 paiements » (première version, avant la fusion) : la table existe déjà,
+  ///   mais les colonnes des thèmes (v9 de l'autre branche) et `avance` peuvent manquer.
+  static Future<void> _installerPaiements(Database db) async {
+    if (await _tableExiste(db, 'parametres')) {
+      final cols = await _colonnes(db, 'parametres');
+      for (final colonne in _colonnesApparence) {
+        if (!cols.contains(colonne.split(' ').first)) {
+          await db.execute('ALTER TABLE parametres ADD COLUMN $colonne');
+        }
+      }
+    }
+    if (!await _tableExiste(db, 'commandes')) return;
+    if (!(await _colonnes(db, 'commandes')).contains('avance')) {
+      await db.execute('ALTER TABLE commandes ADD COLUMN avance INTEGER NOT NULL DEFAULT 0');
+    }
+    final suivi = (await _colonnes(db, 'commandes')).contains('uid');
+    if (!await _tableExiste(db, 'paiements')) {
+      await db.execute(_tablePaiements);
+      if (suivi) await _ajouterColonnesSuivi(db, 'paiements');
+      await _reprendreAvances(db);
+      if (suivi) await _suivreModifications(db, 'paiements');
+    }
+    await db.execute(_indexPaiements);
+    // Base « v9 paiements » neuve : `avance` vient d'être ajoutée à 0, on la recalcule.
+    await db.execute('''
+      UPDATE commandes SET avance =
+        (SELECT COALESCE(SUM(p.montant), 0) FROM paiements p WHERE p.commande_id = commandes.id)
+      WHERE avance IS NOT
+        (SELECT COALESCE(SUM(p.montant), 0) FROM paiements p WHERE p.commande_id = commandes.id)''');
+    await _cumulPaiements(db);
+  }
+
+  /// `commandes.avance` suit la somme des paiements : la synchronisation, les
+  /// finances et les documents PDF continuent de lire cette colonne. La commande
+  /// n'est modifiée (donc remise « à envoyer ») que si le total change vraiment.
+  static Future<void> _cumulPaiements(Database db) async {
+    for (final (evenement, ligne) in [('INSERT', 'NEW'), ('UPDATE', 'NEW'), ('DELETE', 'OLD')]) {
+      final total = '(SELECT COALESCE(SUM(montant), 0) FROM paiements '
+          'WHERE commande_id = $ligne.commande_id)';
+      await db.execute('''
+        CREATE TRIGGER IF NOT EXISTS cumul_paiements_${evenement.toLowerCase()}
+        AFTER $evenement ON paiements
+        BEGIN
+          UPDATE commandes SET avance = $total
+          WHERE id = $ligne.commande_id AND avance IS NOT $total;
+        END''');
+    }
+  }
+
+  /// Le total déjà versé de chaque commande devient son premier paiement.
+  /// Son uid est tiré de celui de la commande : deux téléphones partis de la même
+  /// base auront le même paiement, et non deux à additionner.
+  static Future<void> _reprendreAvances(Database db) async {
+    final cols = await _colonnes(db, 'commandes');
+    if (!cols.containsAll(['avance', 'date_commande'])) return;
+    final suivi = cols.contains('uid');
+    await db.execute('''
+      INSERT INTO paiements (commande_id, montant, date, moyen${suivi ? ', uid, maj' : ''})
+      SELECT id, avance, date_commande, 'reprise'${suivi ? ", 'reprise-' || uid, $_maintenant" : ''}
+      FROM commandes WHERE avance <> 0''');
+  }
 
   static Future<bool> _tableExiste(Database db, String nom) async => (await db.query(
         'sqlite_master',
@@ -217,6 +383,7 @@ class AppDatabase {
     }
   }
 
+  /// v4 : le tissu unique de chaque commande devient le premier de sa liste.
   static Future<void> _ajouterColonnesSuivi(Database db, String t) async {
     await db.execute('ALTER TABLE $t ADD COLUMN uid TEXT');
     await db.execute('ALTER TABLE $t ADD COLUMN maj INTEGER NOT NULL DEFAULT 0');
@@ -245,21 +412,6 @@ class AppDatabase {
       END''');
   }
 
-  /// v9 : le total déjà versé de chaque commande devient son premier paiement.
-  /// Son uid est tiré de celui de la commande : deux téléphones partis de la même
-  /// sauvegarde auront le même paiement, et non deux à additionner.
-  static Future<void> _reprendreAvances(Database db) async {
-    final colonnes = (await db.rawQuery('PRAGMA table_info(commandes)'))
-        .map((c) => c['name'] as String)
-        .toSet();
-    if (!colonnes.containsAll(['avance', 'date_commande'])) return;
-    await db.execute('''
-      INSERT INTO paiements (commande_id, montant, date, moyen, uid, maj)
-      SELECT id, avance, date_commande, 'reprise', 'reprise-' || uid, $_maintenant
-      FROM commandes WHERE avance <> 0''');
-  }
-
-  /// v4 : le tissu unique de chaque commande devient le premier de sa liste.
   static Future<void> _reprendreTissus(Database db) async {
     final colonnes = (await db.rawQuery('PRAGMA table_info(commandes)'))
         .map((c) => c['name'] as String)
@@ -320,6 +472,7 @@ class AppDatabase {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
         gabarit TEXT NOT NULL,
+        type_vetement TEXT NOT NULL DEFAULT 'ensemble',
         date TEXT NOT NULL,
         remarque TEXT NOT NULL DEFAULT ''
       )''');
@@ -355,6 +508,7 @@ class AppDatabase {
         tissus TEXT NOT NULL DEFAULT '[]',
         quantite INTEGER NOT NULL DEFAULT 1,
         prix_total INTEGER NOT NULL DEFAULT 0,
+        avance INTEGER NOT NULL DEFAULT 0,
         statut TEXT NOT NULL DEFAULT 'en_cours',
         date_rdv TEXT NOT NULL,
         date_rdv_manuelle INTEGER NOT NULL DEFAULT 0,
@@ -400,7 +554,9 @@ class AppDatabase {
         jours_par_piece_supp INTEGER NOT NULL DEFAULT 1,
         unite TEXT NOT NULL DEFAULT 'cm',
         ${_colonnesNotifications.join(',\n        ')},
-        $_colonneVerrou
+        $_colonneVerrou,
+        ${_colonnesApparence.join(',\n        ')},
+        $_colonneBiometrie
       )''');
 
     batch.execute('''
@@ -414,6 +570,7 @@ class AppDatabase {
 
     batch.execute(_tableUtilisateurs);
     await batch.commit(noResult: true);
+    await _creerTablesSynchroCloud(db);
   }
 
   /// Gabarit par défaut (F-M2) : libellé, plage habituelle en cm (alerte hors plage).

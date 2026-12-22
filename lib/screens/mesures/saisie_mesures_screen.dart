@@ -28,6 +28,8 @@ class SaisieMesuresScreen extends ConsumerStatefulWidget {
 
 class _SaisieMesuresScreenState extends ConsumerState<SaisieMesuresScreen> {
   late String _gabarit = widget.precedente?.gabarit ?? widget.client.gabaritParDefaut;
+  late String _typeVetement = widget.precedente?.typeVetement ?? 'ensemble';
+  bool _toutAfficher = false;
   final _controleurs = <int, TextEditingController>{};
   final _remarque = TextEditingController();
   bool _enCours = false;
@@ -96,6 +98,7 @@ class _SaisieMesuresScreenState extends ConsumerState<SaisieMesuresScreen> {
     final id = await ref.read(mesureRepositoryProvider).enregistrerPrise(PriseMesure(
           clientId: widget.client.id!,
           gabarit: _gabarit,
+          typeVetement: _typeVetement,
           date: DateTime.now(),
           remarque: _remarque.text.trim(),
           valeurs: valeurs,
@@ -116,54 +119,97 @@ class _SaisieMesuresScreenState extends ConsumerState<SaisieMesuresScreen> {
       body: champs.when(
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (e, _) => Center(child: Text('Erreur : $e')),
-        data: (liste) => ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            SegmentedButton<String>(
-              segments: [
-                for (final g in gabarits)
-                  ButtonSegment(value: g, label: Text(libellesGabarit[g]!)),
-              ],
-              selected: {_gabarit},
-              onSelectionChanged: (s) => setState(() => _gabarit = s.first),
-            ),
-            if (widget.precedente != null) ...[
+        data: (liste) {
+          final visibles =
+              _toutAfficher ? liste : filtrerChampsParVetement(liste, _typeVetement);
+          final filtreActif = visibles.length < liste.length;
+          return ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              SegmentedButton<String>(
+                segments: [
+                  for (final g in gabarits)
+                    ButtonSegment(value: g, label: Text(libellesGabarit[g]!)),
+                ],
+                selected: {_gabarit},
+                onSelectionChanged: (s) => setState(() => _gabarit = s.first),
+              ),
               const SizedBox(height: 12),
-              OutlinedButton.icon(
-                onPressed: () => _reprendre(liste),
-                icon: const Icon(Icons.history),
-                label: const Text('Reprendre les dernières mesures'),
+              Text('Type d\'élément', style: Theme.of(context).textTheme.labelLarge),
+              const SizedBox(height: 6),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final t in typesVetement)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 8),
+                        child: ChoiceChip(
+                          label: Text(libellesTypeVetement[t]!),
+                          selected: _typeVetement == t,
+                          onSelected: (_) => setState(() {
+                            _typeVetement = t;
+                            _toutAfficher = false;
+                          }),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              if (filtreActif || _toutAfficher)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: () => setState(() => _toutAfficher = !_toutAfficher),
+                    icon: Icon(_toutAfficher ? Icons.filter_list : Icons.unfold_more, size: 18),
+                    label: Text(
+                      _toutAfficher
+                          ? 'Afficher uniquement : ${libellesTypeVetement[_typeVetement]}'
+                          : 'Afficher tous les champs (${liste.length})',
+                    ),
+                  ),
+                ),
+              if (widget.precedente != null) ...[
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () => _reprendre(visibles),
+                  icon: const Icon(Icons.history),
+                  label: const Text('Reprendre les dernières mesures'),
+                ),
+              ],
+              const SizedBox(height: 16),
+              LayoutBuilder(
+                builder: (context, box) {
+                  final colonnes = box.maxWidth > 600 ? 3 : 2;
+                  final largeur = (box.maxWidth - 12 * (colonnes - 1)) / colonnes;
+                  return Wrap(
+                    spacing: 12,
+                    runSpacing: 12,
+                    children: [
+                      for (final c in visibles)
+                        SizedBox(
+                          width: largeur,
+                          child: _ChampSaisie(champ: c, controleur: _ctrl(c.id!)),
+                        ),
+                    ],
+                  );
+                },
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: _remarque,
+                decoration: const InputDecoration(labelText: 'Remarque (ex. préfère ample)'),
+                maxLines: 2,
+              ),
+              const SizedBox(height: 24),
+              FilledButton.icon(
+                onPressed: _enCours ? null : () => _enregistrer(visibles),
+                icon: const Icon(Icons.check),
+                label: const Text('Enregistrer les mesures'),
               ),
             ],
-            const SizedBox(height: 16),
-            LayoutBuilder(
-              builder: (context, box) {
-                final colonnes = box.maxWidth > 600 ? 3 : 2;
-                final largeur = (box.maxWidth - 12 * (colonnes - 1)) / colonnes;
-                return Wrap(
-                  spacing: 12,
-                  runSpacing: 12,
-                  children: [
-                    for (final c in liste)
-                      SizedBox(width: largeur, child: _ChampSaisie(champ: c, controleur: _ctrl(c.id!))),
-                  ],
-                );
-              },
-            ),
-            const SizedBox(height: 16),
-            TextField(
-              controller: _remarque,
-              decoration: const InputDecoration(labelText: 'Remarque (ex. préfère ample)'),
-              maxLines: 2,
-            ),
-            const SizedBox(height: 24),
-            FilledButton.icon(
-              onPressed: _enCours ? null : () => _enregistrer(liste),
-              icon: const Icon(Icons.check),
-              label: const Text('Enregistrer les mesures'),
-            ),
-          ],
-        ),
+          );
+        },
       ),
     );
   }
